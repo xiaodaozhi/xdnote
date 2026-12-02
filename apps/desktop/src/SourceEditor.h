@@ -38,6 +38,18 @@ private:
     enum class PointerSelection { Idle, Pressed, Superseded };
     void applyAppearance();
     void applyPreferences();
+    struct LineState {
+        int fence = 0; // Positive for backticks, negative for tildes.
+        int codeBytes = 0;
+        bool hashComments = false, blockComment = false;
+        bool operator==(const LineState &other) const {
+            return fence == other.fence && codeBytes == other.codeBytes &&
+                hashComments == other.hashComments && blockComment == other.blockComment;
+        }
+    };
+    QVector<LineState> m_lineStates;
+    int m_firstDirty = 0, m_lastDirty = 0;
+    bool m_styleQueued = false;
     void restyle();
     QPointer<Appearance> m_appearance;
     QPointer<DocumentSession> m_session;

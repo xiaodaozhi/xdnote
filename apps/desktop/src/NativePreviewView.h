@@ -12,6 +12,7 @@ class NativePreviewView final : public QAbstractScrollArea {
     Q_OBJECT
 public:
     struct Statistics {
+        bool layoutCacheHit = false;
         int cachedDocuments = 0, peakCachedDocuments = 0, layouts = 0;
         qsizetype cachedEstimatedBytes = 0, peakCachedEstimatedBytes = 0;
         qsizetype retainedContentBytes = 0, decodedImageBytes = 0;

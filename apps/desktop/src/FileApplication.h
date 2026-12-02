@@ -63,6 +63,7 @@ private:
     QTimer m_recoveryTimer;
     QHash<QString,QJsonObject> m_unrestored,m_liveRecovery;
     QHash<QUuid,QJsonObject> m_restoreRequests;
+    QHash<QString, quint64> m_recoveryRevisions;
     QJsonArray m_lastSession;
     QStringList m_recoveryOrder;
     bool m_restoring = false;

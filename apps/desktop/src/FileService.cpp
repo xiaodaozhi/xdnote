@@ -268,6 +268,25 @@ std::shared_ptr<const FileBaseline> FileService::relocatedBaseline(const std::sh
     auto file = std::shared_ptr<const FileProbe>(new FileProbe(path, previous->m_identity, previous->m_lease));
     return std::shared_ptr<const FileBaseline>(new FileBaseline(std::move(file), QUuid::createUuid(), before->m_diskBytes, before->m_utf8, before->m_bom));
 }
+FileProblem FileService::checkBaseline(const FileBaseline &baseline) {
+    const auto &file = baseline.file();
+    auto opened = openFile(file->path(), true);
+    if (!opened.file) return opened.problem;
+    if (opened.info.identity != file->identity() || opened.info.size != baseline.diskBytes().size())
+        return {FileError::Changed};
+    // The baseline already contains the admitted bytes. Polling needs one
+    // bounded comparison; a save performs its own full transaction checks.
+    QByteArray current;
+    auto problem = readBytes(*opened.file, current);
+    if (problem.code != FileError::None) return problem;
+    NativeInfo after;
+    problem = inspect(*opened.file, after);
+    if (problem.code != FileError::None) return problem;
+    if (!(opened.info == after) || current != baseline.diskBytes()) return {FileError::Changed};
+    const auto observed = probe(file->path());
+    if (!observed.file) return observed.problem;
+    return observed.file->identity() == file->identity() ? FileProblem{} : FileProblem{FileError::Changed};
+}
 ReadResult FileService::read(const FileReadRequest &request) {
     const auto &file = request.file;
     if (!file || request.requestId.isNull()) return {{}, {FileError::InvalidPath}};

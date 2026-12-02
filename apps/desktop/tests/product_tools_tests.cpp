@@ -1,5 +1,9 @@
 #include "GuiRuntime.h"
 #include "DocumentSearch.h"
+#include "DocumentExport.h"
+#include "UiFonts.h"
+#include <QBuffer>
+#include <QtConcurrentRun>
 #include "WorkspaceSearch.h"
 #include "Appearance.h"
 #include "SharedWidgets.h"
@@ -10,6 +14,7 @@
 #include "SingleFileWindow.h"
 #include "WorkspaceWindow.h"
 #include "SourceEditor.h"
+#include "Scintilla.h"
 #include "SystemIntegration.h"
 #include "FileApplication.h"
 #include <QAction>
@@ -18,6 +23,8 @@
 #include <QKeyEvent>
 #include <QTimer>
 #include <QDialog>
+#include <QFileDialog>
+#include <QMenu>
 #include <QLabel>
 #include <QApplication>
 #include <QTemporaryDir>
@@ -30,6 +37,175 @@ using namespace xdnote;
 class ProductToolsTests final : public QObject {
     Q_OBJECT
 private slots:
+    void multipagePdfStagesBeforeCommitAndHonorsCancellation() {
+        QTemporaryDir dir;
+        const auto target = dir.filePath("large.pdf"), source = dir.filePath("large.md");
+        QImage image(12, 12, QImage::Format_RGB32); image.fill(Qt::blue);
+        QBuffer png; QVERIFY(png.open(QIODevice::WriteOnly)); QVERIFY(image.save(&png, "PNG"));
+        DocumentExportData data;
+        const QByteArray row = "<table><tr><td>one</td><td>two</td></tr></table><pre>code line</pre>"
+            "<img src=\"data:image/png;base64," + png.data().toBase64() + "\">";
+        data.html = "<html><body>" + row.repeated(90) + "</body></html>";
+        auto cancel = std::make_shared<std::atomic_bool>(false);
+        const auto font = uiFont(16); auto *gui = qApp->thread();
+        auto stage = [=] { return stageDocumentExport(data, target, true, source, {}, font, gui, cancel); };
+        bool processedUiEvent = false;
+        QTimer::singleShot(0, this, [&processedUiEvent] { processedUiEvent = true; });
+        auto future = QtConcurrent::run(stage);
+        QTRY_VERIFY(future.isFinished()); QTRY_VERIFY(processedUiEvent);
+        auto result = future.result();
+        QVERIFY2(result.file, qPrintable(result.error));
+        QCOMPARE(result.file->thread(), gui);
+        QVERIFY(!QFileInfo::exists(target)); QVERIFY(result.file->commit());
+        QFile pdf(target); QVERIFY(pdf.open(QIODevice::ReadOnly));
+        const auto bytes = pdf.readAll(); pdf.close();
+        QVERIFY(bytes.count("/Type /Page\n") > 1); QVERIFY(bytes.contains("%%EOF"));
+        cancel->store(true);
+        result = QtConcurrent::run(stage).result();
+        QVERIFY(!result.file); QVERIFY(!result.error.isEmpty());
+        QVERIFY(pdf.open(QIODevice::ReadOnly)); QCOMPARE(pdf.readAll(), bytes);
+    }
+    void draftExportSurvivesClose_data() {
+        QTest::addColumn<bool>("recovered"); QTest::addColumn<bool>("pdf");
+        QTest::newRow("new-html") << false << false;
+        QTest::newRow("new-pdf") << false << true;
+        QTest::newRow("recovered-html") << true << false;
+        QTest::newRow("recovered-pdf") << true << true;
+    }
+    void draftExportSurvivesClose() {
+        QFETCH(bool, recovered); QFETCH(bool, pdf);
+        QTemporaryDir dir;
+        const auto target = dir.filePath(pdf ? "output.pdf" : "output.html");
+        {
+            FileManager manager(nullptr, {}, false);
+            if (recovered) manager.createDraft("export fixture", QUuid::createUuid());
+            else manager.createUntitled(QUuid::createUuid());
+            QTRY_COMPARE(manager.documents().size(), 1);
+            auto *doc = manager.documents().first();
+            if (!recovered) QCOMPARE(doc->session()->replace(0, 0, "export fixture", doc->session()->revision()), EditResult::Applied);
+            SingleFileWindow window(&manager); window.setDocument(doc);
+            QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+            QString suggested;
+            QTimer::singleShot(0, &window, [&] {
+                if (auto *dialog = qobject_cast<QFileDialog *>(qApp->activeModalWidget())) {
+                    suggested = dialog->selectedFiles().value(0); dialog->selectFile(target);
+                    QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                }
+            });
+            window.findChild<QMenu *>("exportMenu")->actions().at(pdf ? 1 : 0)->trigger();
+            QVERIFY(!suggested.isEmpty()); QVERIFY(!manager.ownsDraftPath(suggested));
+            QVERIFY(manager.ownsDraftPath(QFileInfo(doc->path()).dir().filePath("output.html")));
+            QTRY_VERIFY(QFileInfo::exists(target));
+        }
+        QFile file(target); QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto bytes = file.readAll();
+        QVERIFY(pdf ? bytes.startsWith("%PDF-") && bytes.contains("%%EOF") : bytes.contains("export fixture"));
+    }
+    void imagePasteContinuesAfterSavingNewDocument() {
+        QTemporaryDir dir;
+        FileManager manager(nullptr, {}, false); manager.createUntitled(QUuid::createUuid());
+        QTRY_COMPARE(manager.documents().size(), 1);
+        auto *doc = manager.documents().first();
+        SingleFileWindow window(&manager); window.setDocument(doc); window.setEditing(true);
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto target = dir.filePath("saved.md");
+        QTimer::singleShot(0, &window, [target] {
+            if (auto *dialog = qobject_cast<QFileDialog *>(qApp->activeModalWidget())) {
+                dialog->selectFile(target); QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+            }
+        });
+        QImage image(8, 8, QImage::Format_RGB32); image.fill(Qt::blue);
+        QSignalSpy finished(&window, &SingleFileWindow::imageImportFinished);
+        window.importClipboardImage(image, dir.path());
+        QTRY_COMPARE(finished.size(), 1);
+        QVERIFY2(finished.first().first().toBool(), qPrintable(finished.first().last().toString()));
+        QVERIFY(!doc->untitled()); QVERIFY(doc->session()->snapshot().utf8.contains("!["));
+    }
+    void saveAsToReplacedOriginalPreservesOtherWindow() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("shared.md");
+        QFile disk(path); QVERIFY(disk.open(QIODevice::WriteOnly)); disk.write("base"); disk.close();
+        FileManager manager(nullptr, {}, false);
+        manager.open(path); QTRY_COMPARE(manager.documents().size(), 1);
+        auto *first = manager.documents().first();
+        manager.open(path, QUuid::createUuid(), QUuid::createUuid());
+        QTRY_COMPARE(manager.documents().size(), 2);
+        auto others = manager.documents(); others.removeOne(first); auto *second = others.first();
+        QCOMPARE(first->session()->replace(0, 4, "first", first->session()->revision()), EditResult::Applied);
+        QCOMPARE(second->session()->replace(0, 4, "second", second->session()->revision()), EditResult::Applied);
+        QVERIFY(second->save()); QTRY_VERIFY(!second->saving());
+        QVERIFY(first->saveAs(path)); QTRY_VERIFY(!first->saving());
+        QVERIFY(first->dirty()); QVERIFY(first->conflict());
+        QVERIFY(disk.open(QIODevice::ReadOnly)); QCOMPARE(disk.readAll(), QByteArray("second"));
+    }
+    void bulkCloseKeepsWorkspaceLayout() {
+        QTemporaryDir dir;
+        const auto settings = dir.filePath("settings.json");
+        const QStringList paths{dir.filePath("a.md"), dir.filePath("b.md"), dir.filePath("c.md")};
+        {
+            FileApplication app(nullptr, settings, FileApplication::Presentation::HiddenNative);
+            QPointer<WorkspaceWindow> workspace = app.workspaceWindow(dir.path());
+            for (const auto &path : paths) {
+                QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("saved"); file.close();
+                app.openInWorkspace(path, workspace);
+            }
+            QTRY_COMPARE(workspace->panes().size(), paths.size());
+            workspace->close(); QTRY_VERIFY(!workspace);
+        }
+        RecoveryStore store(settings + ".recovery");
+        QStringList restored;
+        for (const auto &entry : store.state()["documents"].toArray()) restored.append(entry.toObject()["path"].toString());
+        QCOMPARE(restored, paths);
+    }
+    void replacementContinuesAfterInsertedText() {
+        QTemporaryDir dir;
+        Appearance appearance(nullptr, dir.filePath("settings.json"));
+        DocumentSession session("cat cat");
+        DocumentSearch bar(&appearance, nullptr);
+        bar.setSession(&session); bar.open(true);
+        bar.findChild<QLineEdit *>("findQuery")->setText("cat");
+        bar.findChild<QLineEdit *>("replaceText")->setText("cats");
+        auto *replace = bar.findChild<QPushButton *>("replaceOne");
+        replace->click(); replace->click();
+        QCOMPARE(session.snapshot().utf8, QByteArray("cats cats"));
+        QCOMPARE(session.replace(0, 9, "dog", session.revision()), EditResult::Applied);
+        QTRY_COMPARE(bar.findChild<QLabel *>("findStatus")->text(), QStringLiteral("未找到匹配"));
+    }
+    void incrementalStylesFollowFenceAndCommentEdits() {
+        const QByteArray body("plain\r\n~~~cpp\r\nconst int n;\r\n~~~\r\nend");
+        DocumentSession session(body);
+        SourceEditor editor(&session);
+        auto styleAt = [&](const QByteArray &needle) {
+            return editor.send(SCI_GETSTYLEAT, session.snapshot().utf8.indexOf(needle));
+        };
+        QCOMPARE(styleAt("const"), sptr_t(4));
+        const int insert = body.indexOf("const");
+        QCOMPARE(session.replace(insert, insert, "/*\r", session.revision()), EditResult::Applied);
+        QTRY_COMPARE(styleAt("const"), sptr_t(7));
+        QCOMPARE(session.undo(), EditResult::Applied);
+        QTRY_COMPARE(styleAt("const"), sptr_t(4));
+        QCOMPARE(session.replace(7, 10, "abc", session.revision()), EditResult::Applied);
+        QTRY_COMPARE(styleAt("const"), sptr_t(0));
+        QCOMPARE(session.undo(), EditResult::Applied);
+        QTRY_COMPARE(styleAt("const"), sptr_t(4));
+        QCOMPARE(session.snapshot().utf8, body);
+    }
+    void searchUsesEditorAdmissionAndLogicalLines() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("sample.md"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray prefix = QStringLiteral("甲\r\n乙\n😀\r").toUtf8();
+        file.write(prefix + "needle"); file.close();
+        auto root = WorkspaceResourceReader::open(dir.path()).reader;
+        QVERIFY(root);
+        const auto search = [&] { return searchWorkspace(root, "needle", {}, std::make_shared<std::atomic_bool>(false)); };
+        const auto hits = search().hits;
+        QCOMPARE(hits.size(), 1); QCOMPARE(hits[0].line, 4); QCOMPARE(hits[0].start, prefix.size());
+        QCOMPARE(hits[0].excerpt, QString("needle"));
+        QVERIFY(file.open(QIODevice::WriteOnly)); file.write("x\0needle", 8); file.close();
+        const auto skipped = search();
+        QVERIFY(skipped.hits.isEmpty()); QVERIFY(!skipped.warning.isEmpty());
+    }
     void restoreKeepsSameFileInDifferentWindowsAndDeduplicatesWorkspaceTabs() {
         QTemporaryDir dir; QVERIFY(QDir().mkpath(dir.filePath("child")));
         const auto path = dir.filePath("child/shared.md"), settings = dir.filePath("settings.json");

@@ -96,6 +96,7 @@ QJsonObject pipeline(const QByteArray &source) {
     };
     await(*first, one); await(*other, two); const auto cold = first->workStatistics();
     first->refresh(); await(*first, one); const auto reused = first->workStatistics();
+    require(reused["layoutCacheHit"].toBool(), "unchanged preview recomputed layout");
     require(reused["analysisCacheHit"].toBool() && reused["projectionCacheHit"].toBool(), "unchanged preview recomputed syntax/projection");
     // Prefix replacement leaves even a capacity-limit source within its budget.
     for (int i = 0; i < 8; ++i) {

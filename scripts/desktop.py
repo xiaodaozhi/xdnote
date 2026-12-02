@@ -381,6 +381,7 @@ def main():
             **cocoa_identity,
         }, indent=2) + "\n", encoding="utf-8")
     elif args.command == "test":
+        from background_validation import read_qtest_report
         verify_build_identity(build, args.profile, qt)
         if args.suite == "updates-live":
             from background_validation import offscreen_environment, execute
@@ -401,7 +402,7 @@ def main():
                 for group in (("update", "settings", "mac_update") if platform.system() == "Darwin" else ("update", "settings")):
                     report = evidence / f"{group}-qtest.txt"; report.unlink(missing_ok=True)
                     execute([build / f"xdnote_{group}_tests{suffix}", "-o", "-,txt", "-o", f"{report},txt"], env, evidence / f"{group}.log", 240)
-                    result["tests"][group] = check_report(report.read_text(encoding="utf-8"))
+                    result["tests"][group] = check_report(read_qtest_report(report))
                 result["ok"] = True
             except Exception as error:
                 result["error"] = str(error)
@@ -420,7 +421,7 @@ def main():
                 for group in ("product_tools", "settings", "file"):
                     report = evidence / f"{group}-qtest.txt"; report.unlink(missing_ok=True)
                     execute([build / f"xdnote_{group}_tests{suffix}", "-o", "-,txt", "-o", f"{report},txt"], env, evidence / f"{group}.log", 240)
-                    result["tests"][group] = check_report(report.read_text(encoding="utf-8"))
+                    result["tests"][group] = check_report(read_qtest_report(report))
                 result["ok"] = True
             except Exception as error:
                 result["error"] = str(error)
@@ -442,7 +443,7 @@ def main():
                 for group, functions in groups.items():
                     report = evidence / f"{group}-qtest.txt"; report.unlink(missing_ok=True)
                     execute([build / f"xdnote_{group}_tests{suffix}", *functions, "-o", "-,txt", "-o", f"{report},txt"], env, evidence / f"{group}.log", 240)
-                    result["tests"][group] = check_report(report.read_text(encoding="utf-8"))
+                    result["tests"][group] = check_report(read_qtest_report(report))
                     print(f"Settings {group}: passed", flush=True)
                 result["ok"] = True
             except Exception as error:
@@ -465,7 +466,7 @@ def main():
                 for group, functions in groups.items():
                     report = evidence / f"{group}-qtest.txt"; report.unlink(missing_ok=True)
                     execute([build / f"xdnote_{group}_tests{suffix}", *functions, "-o", "-,txt", "-o", f"{report},txt"], env, evidence / f"{group}.log", 240)
-                    result["tests"][group] = check_report(report.read_text(encoding="utf-8"))
+                    result["tests"][group] = check_report(read_qtest_report(report))
                     print(f"Scroll sync {group}: passed", flush=True)
                 result["ok"] = True
             except Exception as error:
@@ -492,7 +493,7 @@ def main():
                 for group, functions in groups.items():
                     report = evidence / f"{group}-qtest.txt"; report.unlink(missing_ok=True)
                     execute([build / f"xdnote_{group}_tests{suffix}", *functions, "-o", "-,txt", "-o", f"{report},txt"], env, evidence / f"{group}.log", 240)
-                    result["tests"][group] = check_report(report.read_text(encoding="utf-8"))
+                    result["tests"][group] = check_report(read_qtest_report(report))
                     print(f"UI {group}: passed", flush=True)
                 result["ok"] = True
             except Exception as error:
@@ -518,7 +519,7 @@ def main():
             for name, functions in groups.items():
                 report = build / f"preview-{name}-qtest.txt"; report.unlink(missing_ok=True)
                 run([build / f"xdnote_{name}_tests{suffix}", *functions, "-o", "-,txt", "-o", f"{report},txt"], env, build / f"preview-{name}.log")
-                text = report.read_text(encoding="utf-8", errors="replace")
+                text = read_qtest_report(report)
                 print(text, flush=True)
                 if "0 failed" not in text or "Finished testing" not in text or re.search(r"\b(?:QCRITICAL|QFATAL)\b|ASSERT failure|ASSERT:", text):
                     raise RuntimeError(f"Incomplete or failed native preview report: {report.name}")
@@ -545,7 +546,7 @@ def main():
                 finally:
                     if not report.is_file():
                         raise RuntimeError(f"This resource test run did not create {report.name}")
-                    text = report.read_text(encoding="utf-8", errors="replace")
+                    text = read_qtest_report(report)
                     if re.search(r"\b(?:QCRITICAL|QFATAL)\b|ASSERT failure|ASSERT:", text):
                         raise RuntimeError(f"Fatal Qt diagnostic in {report.name}")
             return
@@ -566,7 +567,7 @@ def main():
             for native_report in native_reports:
                 if not native_report.is_file():
                     raise RuntimeError(f"This test run did not create {native_report.name}")
-                report_text = native_report.read_text(encoding="utf-8", errors="replace")
+                report_text = read_qtest_report(native_report)
                 print(report_text, flush=True)
                 if re.search(r"\b(?:QCRITICAL|QFATAL)\b|ASSERT failure|ASSERT:", report_text):
                     raise RuntimeError("The native QtTest report contains a fatal diagnostic")

@@ -3,6 +3,7 @@
 #include <QThreadPool>
 #include "ResourceMaintenanceController.h"
 #include "FileApplication.h"
+#include <algorithm>
 #include "RecoveryStore.h"
 #include "SharedWidgets.h"
 #include "VisualTokens.h"
@@ -135,7 +136,7 @@ SingleFileWindow *FileApplication::createWindow() {
     connect(pane, &SingleFileWindow::openDirectoryRequested, this, [this, pane] { chooseDirectory(qobject_cast<WorkspaceWindow *>(pane->window())); });
     connect(pane, &SingleFileWindow::cancelOpenRequested, this, [this](QUuid intent) { m_requests.remove(intent); m_linkNavigations.remove(intent); m_workspaceRequests.remove(intent);m_restoreRequests.remove(intent);refreshRecoveryActions(); m_manager.cancelOpen(intent); });
     connect(pane, &SingleFileWindow::documentLinkRequested, this, [this, pane](const QString &target, quint64 revision) { openDocumentLink(pane, target, revision); });
-    connect(pane, &SingleFileWindow::quitRequested, this, &FileApplication::requestQuit); connect(pane, &SingleFileWindow::closeCancelled, this, [this] { m_quitting = false; });
+    connect(pane, &SingleFileWindow::quitRequested, this, &FileApplication::requestQuit); connect(pane, &SingleFileWindow::closeCancelled, this, [this] { m_quitting = false; QTimer::singleShot(0, this, &FileApplication::captureRecovery); });
     connect(pane, &QObject::destroyed, this, [this, pane, id = pane->paneId()] { m_windows.remove(pane); m_transfers.remove(id); if (m_destroying) return; if (m_windows.isEmpty() && m_workspaces.isEmpty() && !m_settings) requestExit(); else if (m_quitting) QTimer::singleShot(0, this, &FileApplication::advanceQuit); }); return pane;
 }
 WorkspaceWindow *FileApplication::createWorkspace() {
@@ -162,7 +163,7 @@ WorkspaceWindow *FileApplication::createWorkspace() {
     connect(workspace, &WorkspaceWindow::chooseWorkspaceFileRequested, this, [this, workspace] { chooseFile(workspace, true); });
     connect(workspace, &WorkspaceWindow::newDocumentRequested, this, &FileApplication::newDocument);
     connect(workspace, &WorkspaceWindow::chooseDirectoryRequested, this, [this, workspace] { chooseDirectory(workspace); });
-    connect(workspace, &WorkspaceWindow::closeCancelled, this, [this] { m_quitting = false; });
+    connect(workspace, &WorkspaceWindow::closeCancelled, this, [this] { m_quitting = false; QTimer::singleShot(0, this, &FileApplication::captureRecovery); });
     connect(workspace, &WorkspaceWindow::quitRequested, this, &FileApplication::requestQuit);
     connect(workspace, &QObject::destroyed, this, [this, workspace] { m_workspaces.remove(workspace); if (m_destroying) return; if (m_windows.isEmpty() && m_workspaces.isEmpty() && !m_settings) requestExit(); else if (m_quitting) QTimer::singleShot(0, this, &FileApplication::advanceQuit); }); return workspace;
 }
@@ -431,16 +432,43 @@ void FileApplication::captureRecovery(){
     if(!m_recovery||m_destroying)return;
     QJsonArray current,drafts;QSet<QString> live;
     QList<QPointer<SingleFileWindow>> ordered;for(auto *workspace:m_workspaces)for(auto *pane:workspace->panes())ordered.append(pane);for(auto *pane:m_windows)if(pane->isWindow())ordered.append(pane);
-    for(auto pane:ordered){if(!pane||!pane->document()||pane->document()->closed())continue;QPointer<FileDocument> doc=pane->document();const auto id=doc->session()->documentId().toString(QUuid::WithoutBraces);live.insert(id);const auto snap=doc->session()->snapshot();if(!pane||!doc||doc->closed())continue;
-        if(snap.result!=EditResult::Applied){if(m_liveRecovery.contains(id)){auto item=m_liveRecovery[id];current.append(item);if(item.contains("content"))drafts.append(item);}continue;}
+    for(auto pane:ordered){if(!pane||!pane->document()||pane->document()->closed())continue;QPointer<FileDocument> doc=pane->document();const auto id=doc->session()->documentId().toString(QUuid::WithoutBraces);live.insert(id);
+        const bool needsDraft = (doc->dirty() || doc->untitled()) && !(m_updateRecoverySealed && pane->discardPreparedForUpdate());
+        QJsonValue content;
+        if (needsDraft) {
+            const auto revision = doc->session()->revision();
+            if (!pane || !doc || doc->closed()) continue;
+            const auto previous = m_liveRecovery.value(id);
+            if (m_recoveryRevisions.contains(id) && m_recoveryRevisions.value(id) == revision && previous.contains("content")) {
+                content = previous.value("content");
+            } else {
+                const auto snapshot = doc->session()->snapshot();
+                if (!pane || !doc || doc->closed()) continue;
+                if (snapshot.result == EditResult::Applied) {
+                    content = QString::fromLatin1(snapshot.utf8.toBase64());
+                    m_recoveryRevisions.insert(id, snapshot.revision);
+                } else if (previous.contains("content")) content = previous.value("content");
+            }
+        }
         auto *workspace=qobject_cast<WorkspaceWindow*>(pane->window());QJsonObject item{{"id",id},{"path",doc->untitled()?QString():doc->path()},{"root",workspace?workspace->rootPath():QString()},{"mode",int(pane->viewMode())},{"zoom",pane->contentZoom()},{"bom",doc->bom()}};
         if(auto *editor=pane->editor()){item["cursor"]=int(editor->send(SCI_GETCURRENTPOS));item["anchor"]=int(editor->send(SCI_GETANCHOR));item["line"]=int(editor->send(SCI_GETFIRSTVISIBLELINE));}
         if(pane->preview())item["readerY"]=pane->preview()->readingPosition().y();
-        if((doc->dirty()||doc->untitled())&&!(m_updateRecoverySealed&&pane->discardPreparedForUpdate()))item["content"]=QString::fromLatin1(snap.utf8.toBase64());m_liveRecovery[id]=item;current.append(item);if(item.contains("content"))drafts.append(item);
+        if (content.isString()) item["content"] = content;
+        m_liveRecovery[id]=item;current.append(item);if(item.contains("content"))drafts.append(item);
     }
-    for(auto it=m_liveRecovery.begin();it!=m_liveRecovery.end();)if(!live.contains(it.key()))it=m_liveRecovery.erase(it);else ++it;
+    for(auto it=m_liveRecovery.begin();it!=m_liveRecovery.end();)if(!live.contains(it.key())){m_recoveryRevisions.remove(it.key());it=m_liveRecovery.erase(it);}else ++it;
     for(const auto &item:m_unrestored){if(item.contains("content"))drafts.append(item);current.append(item);}
-    if(!current.isEmpty()&&!m_quitting){m_lastSession={};for(const auto &value:current){auto item=value.toObject();item.remove("content");m_lastSession.append(item);}}
+    const bool closingWorkspace = std::any_of(m_workspaces.cbegin(), m_workspaces.cend(), [](const auto *window) { return window->closingWorkspace(); });
+    if(!current.isEmpty()&&!m_quitting&&!closingWorkspace){m_lastSession={};for(const auto &value:current){auto item=value.toObject();item.remove("content");m_lastSession.append(item);}}
+    if (closingWorkspace || m_quitting) {
+        // A draft may acquire a permanent path when the user saves it in the close prompt.
+        for (qsizetype i = 0; i < m_lastSession.size(); ++i) {
+            const auto id = m_lastSession.at(i).toObject().value("id").toString();
+            if (!m_liveRecovery.contains(id)) continue;
+            auto item = m_liveRecovery.value(id);
+            item.remove("content"); m_lastSession[i] = item;
+        }
+    }
     QSet<QString> draftIds;for(const auto &value:drafts)draftIds.insert(value.toObject()["id"].toString());QJsonArray retained;for(const auto &value:m_lastSession){const auto entry=value.toObject();if(!entry["path"].toString().isEmpty()||draftIds.contains(entry["id"].toString()))retained.append(value);}m_lastSession=retained;
     m_recovery->save({{"schemaVersion",1},{"documents",m_lastSession},{"drafts",drafts}});
 }

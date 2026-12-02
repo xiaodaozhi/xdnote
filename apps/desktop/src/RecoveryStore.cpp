@@ -37,7 +37,8 @@ RecoveryStore::RecoveryStore(QString path,QObject *parent):QObject(parent),m_pat
 }
 RecoveryStore::~RecoveryStore(){flush();}
 void RecoveryStore::save(QJsonObject state){
-    if(!m_valid){emit failed(m_error);return;}if(!validate(state)){m_error=QStringLiteral("恢复状态无效，原记录已保留");emit failed(m_error);return;}const auto bytes=QJsonDocument(state).toJson(QJsonDocument::Compact);if(bytes.size()>limit){m_error=QStringLiteral("恢复草稿达到 32 MiB 上限，原记录已保留");emit failed(m_error);return;}
+    if(!m_valid){emit failed(m_error);return;}if(!m_lastQueued.isEmpty() && m_error.isEmpty() && state == m_state) return;
+    if(!validate(state)){m_error=QStringLiteral("恢复状态无效，原记录已保留");emit failed(m_error);return;}const auto bytes=QJsonDocument(state).toJson(QJsonDocument::Compact);if(bytes.size()>limit){m_error=QStringLiteral("恢复草稿达到 32 MiB 上限，原记录已保留");emit failed(m_error);return;}
     m_state=std::move(state);if(m_path.isEmpty())return;if(bytes==m_lastQueued&&m_error.isEmpty())return;m_lastQueued=bytes;m_pending=bytes;if(!m_active)startWrite();
 }
 void RecoveryStore::startWrite(){if(m_pending.isEmpty())return;const auto bytes=m_pending;const auto path=m_path;m_pending.clear();m_active=true;m_writer.setFuture(QtConcurrent::run([path,bytes]{return writeState(path,bytes);}));}

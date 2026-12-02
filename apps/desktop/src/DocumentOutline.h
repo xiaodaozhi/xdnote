@@ -22,7 +22,7 @@ protected:
 private:
     void refresh();
     QPointer<DocumentSession>m_session;
-    QMetaObject::Connection m_changed,m_destroyed;
+    QMetaObject::Connection m_changed,m_state,m_destroyed;
     QFutureWatcher<MarkdownHeadingMap>m_worker;
     HeadingListModel*m_model;
     QSortFilterProxyModel*m_filter;

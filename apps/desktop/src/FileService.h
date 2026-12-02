@@ -104,6 +104,7 @@ public:
     static constexpr qsizetype DiskByteLimit = SourceLimit + 3;
     static ProbeResult probe(const QString &absolutePath);
     static ProbeResult probeWithin(const std::shared_ptr<WorkspaceResourceReader> &root, const QString &relativePath);
+    static FileProblem checkBaseline(const FileBaseline &baseline);
     static ReadResult read(const FileReadRequest &request);
     // Rebind an already opened, identity-leased object after an authorized
     // move. This neither opens new content nor grants a directory capability.

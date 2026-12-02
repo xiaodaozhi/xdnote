@@ -86,6 +86,7 @@ MarkdownPreview::MarkdownPreview(DocumentSession *session, QWidget *parent, int 
         if (m_closed || stamp.request != m_generation || !currentRevision(m_session, stamp.revision)) return;
         m_displayedRevision = stamp.revision; m_pageReady = true;
         if (m_awaitingLayout) {
+            m_metrics["layoutCacheHit"] = m_view->statistics().layoutCacheHit;
             m_metrics["layoutMs"] = m_layoutAt.isValid() ? m_layoutAt.nsecsElapsed() / 1e6 : 0;
             m_metrics["readyMs"] = m_requestedAt.nsecsElapsed() / 1e6; m_awaitingLayout = false;
         }

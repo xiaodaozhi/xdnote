@@ -99,14 +99,21 @@ void SingleInstance::stop() {
 }
 SingleInstance::Result SingleInstance::start(const QString &scopeDirectory, const QStringList &paths, std::function<void(QStringList)> accepted) {
     m_error = QStringLiteral("无法与已运行的 xdnote 建立联系，请稍后重试");
-    if (paths.size() > 16 || !QDir().mkpath(scopeDirectory)) return Result::Error;
+    if (paths.size() > 16) {
+        m_error = QStringLiteral("一次最多打开 16 个文件。本次所选的 %1 个文件均未打开，请分批打开。").arg(paths.size());
+        return Result::Error;
+    }
+    if (!QDir().mkpath(scopeDirectory)) return Result::Error;
     QJsonArray array;
     for (const auto &path : paths) {
         if (path.size() > 8192 || path.contains(QChar(0)) || !QDir::isAbsolutePath(path)) return Result::Error;
         array.append(path);
     }
     const auto payload = QJsonDocument(QJsonObject{{"v", 1}, {"paths", array}}).toJson(QJsonDocument::Compact);
-    if (payload.size() > 65536) return Result::Error;
+    if (payload.size() > 65536) {
+        m_error = QStringLiteral("所选路径总长度超出限制，本次文件均未打开，请分批打开。");
+        return Result::Error;
+    }
     auto name = QStringLiteral("xdnote-v1-") + QString::fromLatin1(QCryptographicHash::hash(scopeDirectory.toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
 #ifdef Q_OS_WIN
     bool appContainer = false;
