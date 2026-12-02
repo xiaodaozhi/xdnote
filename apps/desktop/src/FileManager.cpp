@@ -46,6 +46,7 @@ void FileDocument::checkExternal() { m_manager->check(this); }
 
 FileManager::FileManager(QObject *parent, std::function<void(SaveStage)> observer, bool monitoring)
     : QObject(parent), m_registry(this), m_observer(std::move(observer)) {
+    connect(this, &FileManager::openFailed, this, [this](const QUuid &intent) { m_draftRequests.remove(intent); });
     m_poll.setInterval(2000);
     connect(&m_poll, &QTimer::timeout, this, [this] {
         for (auto document : m_documents) if (document) check(document);
@@ -58,19 +59,37 @@ void FileManager::createDraft(const QByteArray &utf8,const QUuid &intent,bool bo
 void FileManager::createUntitled(const QUuid &intent) { prepareDraft({}, intent, false, false); }
 void FileManager::prepareDraft(const QByteArray &utf8, const QUuid &intent, bool bom, bool recovered) {
     if (updateTasksBlocked()) return;
+    m_draftDirectories.removeIf([](const auto &dir) { return dir.expired(); });
     bool valid=false;decodeUtf8Literal(utf8,&valid);
     if(!valid||utf8.size()>DocumentSession::AdmissionSourceLimit||m_draftDirectories.size()>=128){emit openFailed(intent,{},QStringLiteral("临时文档内容无效或达到本次会话上限"));return;}
     auto directory=std::make_shared<QTemporaryDir>(QDir::tempPath()+"/xdnote-draft-XXXXXX");
     if(!directory->isValid()){emit openFailed(intent,{},QStringLiteral("无法准备恢复副本目录"));return;}
     const auto name = recovered ? QStringLiteral("恢复文档.md") : QStringLiteral("未命名.md");
     QFile file(directory->filePath(name));if(!file.open(QIODevice::WriteOnly)){emit openFailed(intent,{},QStringLiteral("无法创建临时文档"));return;}if(bom&&file.write("\xef\xbb\xbf",3)!=3){emit openFailed(intent,{},QStringLiteral("无法准备临时文档编码"));return;}file.close();
-    m_draftDirectories.append(directory);m_draftRequests[intent]={utf8,recovered};open(directory->filePath(name),intent);
+    m_draftDirectories.append(directory);m_draftRequests[intent]={utf8,recovered,directory};open(directory->filePath(name),intent);
+}
+bool FileManager::ownsDraftPath(const QString &path) const {
+    const QFileInfo file(path);
+    const auto parent = file.dir().canonicalPath();
+    const auto target = file.canonicalFilePath();
+    for (const auto &entry : m_draftDirectories) {
+        const auto directory = entry.lock();
+        if (!directory) continue;
+        const QDir root(QFileInfo(directory->path()).canonicalFilePath());
+        for (const auto &candidate : {parent, target}) {
+            if (candidate.isEmpty()) continue;
+            const auto relative = root.relativeFilePath(candidate);
+            if (relative != ".." && !relative.startsWith("../") && !QDir::isAbsolutePath(relative)) return true;
+        }
+    }
+    return false;
 }
 void FileManager::enqueue(std::function<void()> job) { m_jobs.push_back(std::move(job)); pump(); }
 void FileManager::pump() {
-    if (m_running || m_jobs.empty()) return;
+    auto &queue = m_jobs.empty() ? m_checks : m_jobs;
+    if (m_running || queue.empty()) return;
     m_running = true;
-    auto job = std::move(m_jobs.front()); m_jobs.pop_front(); job();
+    auto job = std::move(queue.front()); queue.pop_front(); job();
 }
 void FileManager::finish() { m_running = false; QTimer::singleShot(0, this, &FileManager::pump); }
 QUuid FileManager::beginWorkspaceOperation() {
@@ -161,7 +180,7 @@ void FileManager::openRequest(const QString &path, const QUuid &intent, const QU
                 const auto id = registered.session->documentId();
                 m_documents.insert(id, document);
                 connect(document, &QObject::destroyed, this, [this, id] { m_documents.remove(id); emit documentsChanged(); });
-                if(m_draftRequests.contains(intent)){const auto draft=m_draftRequests.take(intent);document->m_untitled=true;document->m_recoveredDraft=draft.recovered;document->session()->replace(0,0,decodeUtf8Literal(draft.content),document->session()->revision());}
+                if(m_draftRequests.contains(intent)){const auto draft=m_draftRequests.take(intent);document->m_draftDirectory=draft.directory;document->m_untitled=true;document->m_recoveredDraft=draft.recovered;document->session()->replace(0,0,decodeUtf8Literal(draft.content),document->session()->revision());}
                 emit documentsChanged();
                 emit opened(intent, document, false);
                 finish();
@@ -174,6 +193,10 @@ bool FileManager::save(FileDocument *document, const QString &path, bool saveAs)
     if (updateTasksBlocked()) return false;
     if (!document || document->closed() || document->saving() || document->loading() || !document->session()) return false;
     if(document->untitled()&&!saveAs)return false;
+    if (saveAs && ownsDraftPath(path)) {
+        document->m_message = QStringLiteral("请选择临时草稿目录以外的位置保存文档");
+        document->m_error = true; emit document->stateChanged(); return false;
+    }
     const bool original = !saveAs && path == document->path();
     if (original && document->conflict()) {
         document->m_message = QStringLiteral("磁盘版本已变化，请选择保留编辑、重新载入或另存为");
@@ -203,7 +226,7 @@ bool FileManager::save(FileDocument *document, const QString &path, bool saveAs)
                     guard->m_message = QStringLiteral("目标文件已在当前工作区的另一标签打开，请切换该标签处理");
                     emit guard->stateChanged(); emit guard->operationFinished(false); finish(); return;
                 }
-                if (target.file->identity() == source->file()->identity()) { performSave(guard, snapshot, path, source, operation); return; }
+                if (QFileInfo(path) == QFileInfo(source->file()->path()) || target.file->identity() == source->file()->identity()) { performSave(guard, snapshot, path, source, operation); return; }
                 const FileReadRequest readRequest{target.file, operation};
                 worker<ReadResult>([readRequest] { return FileService::read(readRequest); }, [this, guard, snapshot, path, operation](ReadResult read) {
                     if (!guard || guard->closed()) { finish(); return; }
@@ -240,6 +263,7 @@ void FileManager::performSave(QPointer<FileDocument> document, DocumentSnapshot 
         if (result.status == SaveStatus::Committed && result.baseline
             && m_registry.rebind(document->session(), result.baseline) == RegistryResult::Reused) {
             document->m_untitled = false; document->m_baseline = result.baseline;
+            document->m_draftDirectory.reset();
             document->m_savedOnce = true; document->m_conflict = false; document->m_error = false; document->m_message.clear();
             document->session()->confirmSaved(snapshot);
             document->permissions();
@@ -299,30 +323,32 @@ bool FileManager::reload(FileDocument *document) {
 
 void FileManager::check(FileDocument *document) {
     if (updateTasksBlocked()) return;
-    if (!document || document->closed() || document->saving() || document->loading() || document->m_maintenance || document->m_checkPending) return;
+    if (!document || document->closed() || document->saving() || document->loading() || document->untitled() || document->m_maintenance || document->m_checkPending) return;
     document->m_checkPending = true;
     const QPointer<FileDocument> guard(document);
-    enqueue([this, guard] {
+    m_checks.push_back([this, guard] {
         if (!guard || guard->closed()) { finish(); return; }
         const auto baseline = guard->m_baseline;
-        const auto path = guard->path();
-        worker<ReadResult>([path] { return readPath(path, QUuid::createUuid()); }, [this, guard, baseline](ReadResult read) {
+        worker<FileProblem>([baseline] { return FileService::checkBaseline(*baseline); }, [this, guard](FileProblem problem) {
             if (guard && !guard->closed()) {
                 guard->m_checkPending = false;
-                if (!read.baseline || read.baseline->file()->identity() != baseline->file()->identity()
-                    || read.baseline->diskBytes() != baseline->diskBytes()) {
+                const auto oldMessage = guard->m_message;
+                const bool oldConflict = guard->m_conflict, oldReadOnly = guard->m_readOnly;
+                if (problem.code != FileError::None) {
                     guard->m_conflict = true;
-                    guard->m_message = read.baseline ? QStringLiteral("文件已被其他程序修改，当前内容已保留")
-                        : QStringLiteral("磁盘文件暂时无法读取，当前内容已保留：") + read.problem.description();
+                    guard->m_message = problem.code == FileError::Changed ? QStringLiteral("文件已被其他程序修改，当前内容已保留")
+                        : QStringLiteral("磁盘文件暂时无法读取，当前内容已保留：") + problem.description();
                 } else {
                     guard->m_conflict = false;
                     if (!guard->m_error) guard->m_message.clear();
                 }
-                guard->permissions(); emit guard->stateChanged();
+                guard->permissions();
+                if (oldMessage != guard->m_message || oldConflict != guard->m_conflict || oldReadOnly != guard->m_readOnly) emit guard->stateChanged();
             }
             finish();
         });
     });
+    pump();
 }
 bool FileManager::closeDocument(FileDocument *document) {
     if (!document || document->closed() || document->saving() || document->loading() || document->m_maintenance || !document->session()) return false;

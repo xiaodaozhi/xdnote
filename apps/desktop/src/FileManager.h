@@ -51,6 +51,7 @@ private:
     QUuid m_scope;
     QPointer<DocumentSession> m_session;
     std::shared_ptr<const FileBaseline> m_baseline;
+    std::shared_ptr<QTemporaryDir> m_draftDirectory;
     bool m_untitled = false;
     bool m_recoveredDraft = false;
     bool m_saving = false, m_loading = false, m_conflict = false, m_error = false;
@@ -76,10 +77,11 @@ public:
     FileDocument *documentInScope(FileDocument *document, const QUuid &scope) const;
     bool setDocumentScope(FileDocument *document, const QUuid &scope);
     QList<FileDocument *> documents() const;
-    void cancelOpen(const QUuid &intent) { m_cancelled.insert(intent); }
+    bool ownsDraftPath(const QString &path) const;
+    void cancelOpen(const QUuid &intent) { m_cancelled.insert(intent); m_draftRequests.remove(intent); }
     bool closeDocument(FileDocument *document);
     int documentCount() const { return int(m_documents.size()); }
-    bool idle() const { return !m_running && m_jobs.empty(); }
+    bool idle() const { return !m_running && m_jobs.empty() && m_checks.empty(); }
     QUuid beginWorkspaceOperation();
     bool protectWorkspaceDocument(FileDocument *document, const QUuid &operation, bool protect);
     bool relocateWorkspaceDocument(FileDocument *document, const QString &path, const QUuid &operation);
@@ -111,13 +113,13 @@ private:
         });
         watcher->setFuture(QtConcurrent::run(std::move(job)));
     }
-    struct DraftRequest { QByteArray content; bool recovered; };
+    struct DraftRequest { QByteArray content; bool recovered; std::shared_ptr<QTemporaryDir> directory; };
     QHash<QUuid, DraftRequest> m_draftRequests;
-    QList<std::shared_ptr<QTemporaryDir>> m_draftDirectories;
+    QList<std::weak_ptr<QTemporaryDir>> m_draftDirectories;
     SessionRegistry m_registry;
     QHash<QUuid, QPointer<FileDocument>> m_documents;
     QSet<QUuid> m_cancelled;
-    std::deque<std::function<void()>> m_jobs;
+    std::deque<std::function<void()>> m_jobs, m_checks;
     bool m_running = false;
     QUuid m_workspaceOperation;
     QTimer m_poll;

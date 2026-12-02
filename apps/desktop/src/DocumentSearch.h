@@ -24,6 +24,8 @@ protected:
     void keyPressEvent(QKeyEvent *) override;
 private:
     void refresh();
+    void selectMatch(int index);
+    void updateStatus();
     void replace(bool all);
     QPointer<DocumentSession> m_session;
     DocumentSnapshot m_snapshot;

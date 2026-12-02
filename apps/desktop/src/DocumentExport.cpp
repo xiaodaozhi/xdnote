@@ -3,6 +3,7 @@
 #include "FileService.h"
 #include "UiFonts.h"
 #include <QSaveFile>
+#include <QThread>
 #include <QFileInfo>
 #include <QPdfWriter>
 #include <QPageLayout>
@@ -70,8 +71,12 @@ DocumentExportData prepareDocumentExport(const DocumentSnapshot&snapshot,const Q
     result.html=("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>"+title.toHtmlEscaped()+"</title><style>"+css+"</style></head><body>"+body+"</body></html>").toUtf8();
     if(result.html.size()>MaximumHtml){result.html.clear();result.error=QStringLiteral("导出内容超过当前大小限制。");}return result;
 }
-bool writeDocumentExport(const DocumentExportData&data,const QString&destination,bool pdf,const QString&sourcePath,const QString&sourceIdentity,QString*error){
-    auto fail=[&](const QString&message){if(error)*error=message;return false;};if(data.html.isEmpty()||!data.error.isEmpty())return fail(data.error.isEmpty()?QStringLiteral("没有可导出的内容。"):data.error);
+StagedExport stageDocumentExport(const DocumentExportData &data, const QString &destination, bool pdf,
+    const QString &sourcePath, const QString &sourceIdentity, const QFont &font, QThread *commitThread,
+    const PreviewCancellation &cancel) {
+    auto fail=[](const QString &message) { return StagedExport{{}, message}; };
+    if (cancel && cancel->load()) return fail(QStringLiteral("导出已取消"));
+    if(data.html.isEmpty()||!data.error.isEmpty())return fail(data.error.isEmpty()?QStringLiteral("没有可导出的内容。"):data.error);
     const QFileInfo target(destination),source(sourcePath);if(!target.isAbsolute()||target.suffix().compare(pdf?"pdf":"html",Qt::CaseInsensitive)!=0)return fail(QStringLiteral("请选择正确的导出文件类型。"));
     if(target.absoluteFilePath().compare(source.absoluteFilePath(),
 #ifdef Q_OS_WIN
@@ -81,10 +86,48 @@ bool writeDocumentExport(const DocumentExportData&data,const QString&destination
 #endif
     )==0)return fail(QStringLiteral("导出不能覆盖当前 Markdown 文档。"));
     if(target.exists()){const auto probe=FileService::probe(target.absoluteFilePath());if(!probe.file)return fail(probe.problem.description());if(probe.file->identity()==sourceIdentity)return fail(QStringLiteral("导出不能覆盖原文或它的硬链接。"));}
-    QSaveFile file(target.absoluteFilePath());file.setDirectWriteFallback(false);if(!file.open(QIODevice::WriteOnly))return fail(file.errorString());
+    auto staged = std::shared_ptr<QSaveFile>(new QSaveFile(target.absoluteFilePath()), [](QSaveFile *output) {
+        if (output->thread() == QThread::currentThread()) delete output;
+        else output->deleteLater();
+    });
+    auto &file = *staged;
+    file.setDirectWriteFallback(false);if(!file.open(QIODevice::WriteOnly))return fail(file.errorString());
     if(!pdf){if(file.write(data.html)!=data.html.size())return fail(file.errorString());}
-    else {QPdfWriter writer(&file);writer.setResolution(96);writer.setPageSize(QPageSize(QPageSize::A4));writer.setPageMargins(QMarginsF(15,15,15,15));writer.setTitle(source.completeBaseName());writer.setCreator("xdnote");ExportDocument document;document.setDefaultFont(uiFont(16));auto option=document.defaultTextOption();option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);document.setDefaultTextOption(option);document.setHtml(QString::fromUtf8(data.html));document.setPageSize(QSizeF(writer.width(),writer.height()));for(auto block=document.begin();block.isValid();block=block.next()){QTextCursor cursor(block);auto format=block.blockFormat();format.setNonBreakableLines(false);cursor.setBlockFormat(format);}if(document.pageCount()>1000)return fail(QStringLiteral("PDF 页数超过当前限制，请缩小导出范围。"));document.print(&writer);}
+    else {
+        QPdfWriter writer(&file);
+        writer.setResolution(96); writer.setPageSize(QPageSize(QPageSize::A4));
+        writer.setPageMargins(QMarginsF(15, 15, 15, 15));
+        writer.setTitle(source.completeBaseName()); writer.setCreator("xdnote");
+        ExportDocument document;
+        document.setDefaultFont(font);
+        auto option = document.defaultTextOption();
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        document.setDefaultTextOption(option);
+        document.setHtml(QString::fromUtf8(data.html));
+        document.setPageSize(QSizeF(writer.width(), writer.height()));
+        for (auto block = document.begin(); block.isValid(); block = block.next()) {
+            if (cancel && cancel->load()) return fail(QStringLiteral("导出已取消"));
+            QTextCursor cursor(block);
+            auto format = block.blockFormat();
+            if (format.nonBreakableLines()) {
+                format.setNonBreakableLines(false);
+                cursor.setBlockFormat(format);
+            }
+        }
+        if (document.pageCount() > 1000) return fail(QStringLiteral("PDF 页数超过当前限制，请缩小导出范围。"));
+        document.print(&writer);
+    }
     if(file.pos()<8)return fail(QStringLiteral("未能生成导出文件。"));
-    if(!file.commit())return fail(file.errorString());return true;
+    if (cancel && cancel->load()) return fail(QStringLiteral("导出已取消"));
+    if (commitThread && file.thread() != commitThread && !file.moveToThread(commitThread))
+        return fail(QStringLiteral("无法提交导出文件。"));
+    return {staged, {}};
+}
+bool writeDocumentExport(const DocumentExportData &data, const QString &destination, bool pdf,
+    const QString &sourcePath, const QString &sourceIdentity, QString *error) {
+    auto staged = stageDocumentExport(data, destination, pdf, sourcePath, sourceIdentity, uiFont(16), nullptr);
+    if (staged.file && staged.file->commit()) return true;
+    if (error) *error = staged.file ? staged.file->errorString() : staged.error;
+    return false;
 }
 }

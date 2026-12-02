@@ -13,6 +13,18 @@ SPEC.loader.exec_module(background)
 
 
 class BackgroundTests(unittest.TestCase):
+    def test_qtest_accepts_utf8_and_local_encoding_and_preserves_diagnostics(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "qtest.txt"
+            warning = "QWARN : 无法读取测试文件\nTotals: 2 passed, 0 failed, 0 skipped"
+            for encoding in ("utf-8", "cp936"):
+                path.write_bytes(warning.encode(encoding))
+                self.assertEqual(background.read_qtest_report(path, "cp936"), warning)
+                self.assertEqual(background.check_report(background.read_qtest_report(path, "cp936")), 2)
+            path.write_bytes(b"\xff")
+            with self.assertRaises(UnicodeDecodeError):
+                background.read_qtest_report(path, "cp936")
+
     def test_offscreen_environment_cannot_inherit_native_platform(self):
         (background.ROOT / "build").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=background.ROOT / "build") as directory:

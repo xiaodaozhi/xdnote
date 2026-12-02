@@ -1,5 +1,6 @@
 #include "UpdateTaskGate.h"
 #include "SingleFileWindow.h"
+#include <QStandardPaths>
 #include "DocumentSearch.h"
 #include "Shortcuts.h"
 #include "DocumentBreadcrumb.h"
@@ -383,8 +384,11 @@ void SingleFileWindow::setDocument(FileDocument *document) {
             for (int level = 1; level <= 6; ++level) { auto *item = headings->addAction(QStringLiteral("%1 级标题").arg(level)); item->setData(level); item->setIcon(themedIcon("heading", m_appearance->color("text"))); connect(item, &QAction::triggered, this, [this, level] {
                 if (!m_document || !m_editing || !m_editor) return;
                 const auto snapshot = m_document->session()->snapshot(); if (snapshot.result != EditResult::Applied) return;
-                const auto position = qsizetype(m_editor->send(SCI_GETCURRENTPOS)); const auto start = position > 0 ? snapshot.utf8.lastIndexOf('\n', position - 1) + 1 : 0;
-                auto line = snapshot.utf8.mid(start); line = line.left(line.indexOf('\n') < 0 ? line.size() : line.indexOf('\n')); int prefix = 0; while (prefix < qMin(6, int(line.size())) && line[prefix] == '#') ++prefix;
+                const auto lineNumber = m_editor->send(SCI_LINEFROMPOSITION, m_editor->send(SCI_GETCURRENTPOS));
+                const auto start = m_editor->send(SCI_POSITIONFROMLINE, lineNumber);
+                const auto end = m_editor->send(SCI_GETLINEENDPOSITION, lineNumber);
+                const auto line = QByteArrayView(snapshot.utf8).sliced(start, end - start);
+                int prefix = 0; while (prefix < qMin(6, int(line.size())) && line[prefix] == '#') ++prefix;
                 if (!prefix || prefix >= line.size() || line[prefix] != ' ') prefix = 0; else ++prefix;
                 const auto first = decodeUtf8Literal(snapshot.utf8.left(start)).size();
                 m_document->session()->replace(int(first), int(first + prefix), QString(level, '#') + ' ', snapshot.revision); m_editor->setFocus(Qt::OtherFocusReason);
@@ -536,11 +540,46 @@ void SingleFileWindow::keyPressEvent(QKeyEvent*e){if(e->key()==Qt::Key_Escape&&m
 void SingleFileWindow::toggleOutline(){if(!m_document)return;if(m_embedded){emit outlineRequested();return;}if(!m_outline)return;if(m_focusMode)setFocusMode(false);m_outlineWanted=!m_outlineWanted;m_outline->setVisible(m_outlineWanted);m_outlineDivider->setVisible(m_outlineWanted);}
 void SingleFileWindow::chooseExport(bool pdf){
     if(!m_document||m_exporting)return;const auto snapshot=m_document->session()->snapshot();if(snapshot.result!=EditResult::Applied){reportHostMessage(QStringLiteral("当前文档正在处理，请稍后导出。"));return;}
-    auto destination=QFileDialog::getSaveFileName(window(),pdf?QStringLiteral("导出 PDF"):QStringLiteral("导出 HTML"),QFileInfo(m_document->path()).absolutePath()+"/"+QFileInfo(m_document->path()).completeBaseName()+(pdf?".pdf":".html"),pdf?QStringLiteral("PDF 文档 (*.pdf)"):QStringLiteral("HTML 文档 (*.html)"));InputModality::forApplication()->clear();if(destination.isEmpty())return;if(QFileInfo(destination).suffix().isEmpty())destination+=pdf?".pdf":".html";
-    const auto root=resourceRoot();const auto resourcePath=resourceDocumentPath();const auto identity=m_document->identity(),source=m_document->path(),title=QFileInfo(source).fileName();const auto authorized=m_importedImages;const auto reader=m_appearance->preferences()->section("reader");m_exportCancel=std::make_shared<std::atomic_bool>(false);const auto cancel=m_exportCancel;m_exporting=true;m_exportButton->setBusy(true);m_exportButton->setEnabled(false);auto*watcher=new QFutureWatcher<DocumentExportData>(this);
-    connect(watcher,&QFutureWatcher<DocumentExportData>::finished,this,[this,watcher,destination,pdf,source,identity]{auto result=watcher->result();watcher->deleteLater();m_exporting=false;m_exportButton->setBusy(false);m_exportButton->setEnabled(m_document&&!m_document->closed());QString error=result.error;if(error.isEmpty()&&QFileInfo::exists(destination)){const auto target=FileService::probe(destination);if(target.file)for(auto*doc:m_manager->documents())if(!doc->closed()&&doc->identity()==target.file->identity()){error=QStringLiteral("导出不能覆盖正在编辑的文档，请选择其他位置。");break;}}
-        const bool ok=error.isEmpty()&&writeDocumentExport(result,destination,pdf,source,identity,&error);reportHostMessage(ok?QStringLiteral("已导出至 %1").arg(QDir::toNativeSeparators(destination)):QStringLiteral("导出失败：%1").arg(error));});
-    watcher->setFuture(QtConcurrent::run([snapshot,title,root,resourcePath,identity,authorized,reader,cancel]{return prepareDocumentExport(snapshot,title,root,resourcePath,identity,authorized,reader,cancel);}));
+    const QPointer<SingleFileWindow> alive(this);
+    const QPointer<FileDocument> originalDocument = m_document;
+    const QFileInfo sourceInfo(m_document->path());
+    auto directory = sourceInfo.absolutePath();
+    if (m_document->untitled()) {
+        directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        if (!QDir(directory).exists() || directory.isEmpty()) directory = QDir::homePath();
+    }
+    auto destination=QFileDialog::getSaveFileName(window(),pdf?QStringLiteral("导出 PDF"):QStringLiteral("导出 HTML"),QDir(directory).filePath(sourceInfo.completeBaseName())+(pdf?".pdf":".html"),pdf?QStringLiteral("PDF 文档 (*.pdf)"):QStringLiteral("HTML 文档 (*.html)"));
+    if (!alive || !originalDocument || m_document != originalDocument || m_document->closed()) return;
+    InputModality::forApplication()->clear();if(destination.isEmpty())return;if(QFileInfo(destination).suffix().isEmpty())destination+=pdf?".pdf":".html";
+    if (m_manager->ownsDraftPath(destination)) { reportHostMessage(QStringLiteral("请选择临时草稿目录以外的位置导出。")); return; }
+    const auto root=resourceRoot();const auto resourcePath=resourceDocumentPath();const auto identity=m_document->identity(),source=m_document->path(),title=QFileInfo(source).fileName();const auto authorized=m_importedImages;const auto reader=m_appearance->preferences()->section("reader");m_exportCancel=std::make_shared<std::atomic_bool>(false);const auto cancel=m_exportCancel;m_exporting=true;m_exportButton->setBusy(true);m_exportButton->setEnabled(false);auto *watcher = new QFutureWatcher<StagedExport>(this);
+    connect(watcher, &QFutureWatcher<StagedExport>::finished, this, [this, watcher, destination, identity, cancel] {
+        const auto staged = watcher->result();
+        watcher->deleteLater();
+        QString error = staged.error;
+        if (cancel->load()) error = QStringLiteral("导出已取消");
+        if (m_manager->ownsDraftPath(destination)) error = QStringLiteral("不能导出到临时草稿目录");
+        if (error.isEmpty() && QFileInfo::exists(destination)) {
+            const auto target = FileService::probe(destination);
+            if (!target.file) error = target.problem.description();
+            else {
+                if (target.file->identity() == identity) error = QStringLiteral("导出不能覆盖原文");
+                for (const auto *doc : m_manager->documents())
+                    if (doc->identity() == target.file->identity()) error = QStringLiteral("导出不能覆盖正在编辑的文档，请选择其他位置。");
+            }
+        }
+        if (error.isEmpty() && !staged.file->commit()) error = staged.file->errorString();
+        m_exporting = false; m_exportButton->setBusy(false);
+        m_exportButton->setEnabled(m_document && !m_document->closed());
+        reportHostMessage(error.isEmpty() ? QStringLiteral("已导出至 %1").arg(QDir::toNativeSeparators(destination))
+                                          : QStringLiteral("导出失败：%1").arg(error));
+    });
+    const auto font = uiFont(16);
+    auto *commitThread = thread();
+    watcher->setFuture(QtConcurrent::run([=] {
+        const auto data = prepareDocumentExport(snapshot,title,root,resourcePath,identity,authorized,reader,cancel);
+        return stageDocumentExport(data, destination, pdf, source, identity, font, commitThread, cancel);
+    }));
 }
 void SingleFileWindow::setContentZoom(int percent) {
     m_zoom = qBound(50, percent, 200); m_zoomButton->setText(QString::number(m_zoom) + '%');
@@ -570,7 +609,7 @@ void SingleFileWindow::updateState() {
     m_save->setProperty("primary", m_editing && ready && m_document->dirty()); m_save->setText(busy ? QStringLiteral("处理中…") : QStringLiteral("保存")); static_cast<SharedButton *>(m_save)->setBusy(busy); m_save->update();
     m_saveSpinner->setVisible(busy); m_saveSpinner->setRunning(busy); m_statusIcon->setVisible(!busy);
     m_saveAction->setEnabled(m_save->isEnabled()); m_saveAsAction->setEnabled(ready && !busy); m_reloadAction->setEnabled(ready && !busy && !m_document->untitled());
-    m_imageImportAction->setEnabled(ready && m_editing && resourceRoot() && !m_document->readOnly() && !busy && !m_imageImportPending);
+    m_imageImportAction->setEnabled(ready && m_editing && (m_document->untitled() || resourceRoot()) && !m_document->readOnly() && !busy && !m_imageImportPending);
     m_linkInsertAction->setEnabled(ready && m_editing && m_embedded && m_workspaceResourceRoot && !m_document->readOnly() && !busy && !m_linkInsertPending);
     m_openLinkAction->setEnabled(ready && m_editing && !busy);
     m_referencesMenu->menuAction()->setVisible(m_embedded);
@@ -797,9 +836,31 @@ void SingleFileWindow::importImageFile(const QString &path, const QString &desti
 void SingleFileWindow::importClipboardImage(const QImage &image, const QString &destinationDirectory) { beginImageImport({}, image, destinationDirectory); }
 
 void SingleFileWindow::beginImageImport(const QString &sourcePath, const QImage &bitmap, const QString &destinationDirectory) {
-    if(m_document&&m_document->untitled()){const auto message=QStringLiteral("请先将恢复副本另存为，再导入图片。");reportHostMessage(message);emit imageImportFinished(false,message);return;}
     auto reject = [this](const QString &message) { reportHostMessage(message); emit imageImportFinished(false, message); };
     if (m_imageImportPending) { reject(QStringLiteral("图片正在导入，请等待完成。")); return; }
+    if (m_document && m_document->untitled() && m_editor && m_editing) {
+        const auto prompt = m_document->recoveredDraft() ? QStringLiteral("另存恢复副本后插入图片") : QStringLiteral("保存文档后插入图片");
+        const auto revision = m_document->session()->revision();
+        const auto anchor = m_editor->send(SCI_GETANCHOR), cursor = m_editor->send(SCI_GETCURRENTPOS);
+        QPointer<SingleFileWindow> alive(this);
+        const QPointer<FileDocument> originalDocument = m_document;
+        const auto path = QFileDialog::getSaveFileName(window(), prompt, QDir::home().filePath(displayPath()), QStringLiteral("Markdown 文档 (*.md *.markdown)"));
+        if (!alive) return;
+        InputModality::forApplication()->clear();
+        if (path.isEmpty()) { reject(QStringLiteral("已取消插入图片。")); return; }
+        if (!originalDocument || m_document != originalDocument || originalDocument->closed() || !originalDocument->saveAs(path)) { reject(QStringLiteral("未能保存文档，图片尚未插入。")); return; }
+        m_imageImportPending = true;
+        connect(m_document, &FileDocument::operationFinished, this, [this, reject, revision, anchor, cursor, sourcePath, bitmap, destinationDirectory](bool success) {
+            m_imageImportPending = false;
+            updateState();
+            if (!success || !m_document || m_document->untitled() || !m_editor || m_document->session()->revision() != revision ||
+                m_editor->send(SCI_GETANCHOR) != anchor || m_editor->send(SCI_GETCURRENTPOS) != cursor) {
+                reject(QStringLiteral("文档未保存或插入位置已变化，请重新插入图片。")); return;
+            }
+            beginImageImport(sourcePath, bitmap, destinationDirectory);
+        }, Qt::SingleShotConnection);
+        return;
+    }
     if (!m_document || !m_editor || !m_editing || !resourceRoot()) {
         reject(QStringLiteral("请先保存并打开文档，切换到编辑模式，再插入图片。")); return;
     }

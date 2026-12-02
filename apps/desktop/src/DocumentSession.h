@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 
 #include <QByteArray>
 #include <QObject>
@@ -73,6 +74,7 @@ private:
     void finishClose();
     std::unique_ptr<ScintillaEditBase> m_owner;
     const QUuid m_documentId = QUuid::createUuid();
+    mutable std::optional<bool> m_dirty = false;
     QByteArray m_savedUtf8;
     quint64 m_savedRevision = 0;
     QVector<QPointer<SourceEditor>> m_views;

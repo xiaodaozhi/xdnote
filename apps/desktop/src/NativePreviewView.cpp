@@ -1,4 +1,5 @@
 #include "NativePreviewView.h"
+#include <QApplication>
 #include "NativePreviewPlaceholders.h"
 #include "Appearance.h"
 #include "InputModality.h"
@@ -115,7 +116,10 @@ struct GroupGeometry {
     int firstFlow = -1;
     QVector<qreal> columns;
 };
-struct ImageInfo { QSize pixels; int start = 0, length = 0; };
+struct ImageInfo {
+    QSize pixels; int start = 0, length = 0;
+    bool operator==(const ImageInfo &other) const { return pixels == other.pixels && start == other.start && length == other.length; }
+};
 struct LayoutPlan {
     QVector<Geometry> geometry; QVector<GroupGeometry> groups; QVector<Chunk> chunks;
     qreal totalHeight = 0; int layouts = 0; QString error;
@@ -135,6 +139,20 @@ struct NativePreviewView::State {
     int restoreOffset = -1; // Document top is distinct from the first text glyph.
     QFutureWatcher<std::shared_ptr<LayoutPlan>> *worker = nullptr;
     std::shared_ptr<std::atomic_bool> cancelled;
+    struct PlanKey {
+        std::weak_ptr<const Content> content;
+        QHash<int, ImageInfo> images;
+        QJsonObject reader, editor;
+        qreal width, left, zoom, dpr;
+        QFont applicationFont;
+        bool matches(const PlanKey &other) const {
+            return content.lock() == other.content.lock() && width == other.width && left == other.left &&
+                zoom == other.zoom && dpr == other.dpr && images == other.images &&
+                reader == other.reader && editor == other.editor && applicationFont == other.applicationFont;
+        }
+    };
+    PlanKey plannedFor{}, reusableFor{};
+    std::shared_ptr<LayoutPlan> reusablePlan;
     void plan(QSize viewportSize);
     void freeze() {
         dpr = q->devicePixelRatioF();
@@ -885,7 +903,8 @@ NativePreviewView::NativePreviewView(Appearance *appearance, QWidget *parent, in
         d->runningPlan = false;
         if (d->worker->property("generation").toULongLong() == d->layoutGeneration && d->content) {
             auto result = d->worker->result();
-            d->geometry = std::move(result->geometry); d->groups = std::move(result->groups); d->chunks = std::move(result->chunks);
+            if (result->error.isEmpty()) { d->reusablePlan = result; d->reusableFor = d->plannedFor; }
+            d->geometry = result->geometry; d->groups = result->groups; d->chunks = result->chunks;
             d->totalHeight = result->totalHeight; d->error = result->error; d->stats.layouts += result->layouts;
             d->stats.flows = int(d->geometry.size()); d->stats.chunks = int(d->chunks.size()); d->planning = false;
             const QPointer<NativePreviewView> alive(this); finishLayout(d->restoreOffset, true); if (!alive) return;
@@ -904,6 +923,11 @@ NativePreviewView::NativePreviewView(Appearance *appearance, QWidget *parent, in
 NativePreviewView::~NativePreviewView() { if (d->cancelled) d->cancelled->store(true); }
 void NativePreviewView::setActionValidator(std::function<bool(const NativePreviewStamp &)> validator) { d->actionValidator = std::move(validator); }
 void NativePreviewView::expect(const NativePreviewStamp &stamp) {
+    if (stamp.document.isNull() || stamp.document != d->expected.document || stamp.revision != d->expected.revision ||
+        stamp.path != d->expected.path || stamp.resources != d->expected.resources) {
+        d->reusablePlan.reset();
+        d->reusableFor = {};
+    }
     ++d->layoutGeneration; d->pendingPlan = d->planning = false; d->restoreOffset = -1;
     if (d->cancelled) d->cancelled->store(true);
     for (auto *button : d->buttons) { button->setEnabled(false); button->hide(); button->deleteLater(); }
@@ -919,7 +943,9 @@ void NativePreviewView::expect(const NativePreviewStamp &stamp) {
     d->dragging = false; d->pressedAction = -1;
     d->shown = {}; d->stats = {};
     d->localDocumentsAdmitted = false;
-    verticalScrollBar()->setRange(0, 0); updateControls(); viewport()->update();
+    // Keep the scroll gutter stable while reauthorizing the same revision.
+    if (!d->reusablePlan) verticalScrollBar()->setRange(0, 0);
+    updateControls(); viewport()->update();
 }
 bool NativePreviewView::present(NativePreviewStamp stamp, std::shared_ptr<const Content> content, QHash<int, QByteArray> png, bool localDocumentsAdmitted) {
     if (stamp != d->expected || stamp.document.isNull() || !content) return false;
@@ -953,7 +979,7 @@ bool NativePreviewView::presentAsync(NativePreviewStamp stamp, std::shared_ptr<c
 }
 void NativePreviewView::showError(const NativePreviewStamp &stamp, const QString &message) {
     if (stamp != d->expected) return;
-    expect(stamp); d->error = message;
+    d->reusablePlan.reset(); expect(stamp); d->error = message;
     viewport()->update(); emit layoutFailed(message);
 }
 bool NativePreviewView::ready() const { return d->current() && d->geometry.size() == d->content->flows.size(); }
@@ -1117,6 +1143,7 @@ void NativePreviewView::rebuild(bool keepPosition) {
         if (d->cancelled) d->cancelled->store(true);
         const QPointer<NativePreviewView> alive(this); emit layoutStarted(); if (!alive) return;
         scheduleLayout();
+        if (!alive) return;
         // A child show event can precede visibility of its ancestors. Retry
         // after the hierarchy settles, with this widget as lifetime context.
         QTimer::singleShot(0, this, [this] { scheduleLayout(); });
@@ -1146,7 +1173,22 @@ void NativePreviewView::finishLayout(int offset, bool restore) {
 }
 void NativePreviewView::scheduleLayout() {
     if (d->runningPlan || !d->pendingPlan || !d->content || !isVisible()) return;
-    d->pendingPlan = false; d->runningPlan = true; const auto generation = d->layoutGeneration;
+    d->pendingPlan = false;
+    d->plannedFor = {d->content, d->imageInfo, d->readerSettings, d->editorSettings, d->width, d->left,
+                     d->zoom, d->dpr, QApplication::font()};
+    if (d->reusablePlan && d->reusableFor.matches(d->plannedFor)) {
+        d->stats.layoutCacheHit = true;
+        const auto &plan = *d->reusablePlan;
+        d->geometry = plan.geometry; d->groups = plan.groups; d->chunks = plan.chunks;
+        d->totalHeight = plan.totalHeight;
+        d->stats.flows = int(d->geometry.size()); d->stats.chunks = int(d->chunks.size());
+        d->planning = false;
+        finishLayout(d->restoreOffset, true);
+        return;
+    }
+    d->reusablePlan.reset();
+    d->stats.layoutCacheHit = false;
+    d->runningPlan = true; const auto generation = d->layoutGeneration;
     auto cancelled = std::make_shared<std::atomic_bool>(false); d->cancelled = cancelled;
     // Frozen value-only inputs. Every QTextDocument is created and destroyed
     // on this worker; no QWidget, session or Appearance QObject is accessed.

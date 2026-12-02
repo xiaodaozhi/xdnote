@@ -35,20 +35,53 @@ WorkspaceMatches searchWorkspace(const std::shared_ptr<WorkspaceResourceReader> 
         if(!listing.ok()||!listing.complete)++skipped;
         for(const auto &entry:listing.entries){
             if(cancel->load()){result.cancelled=true;return result;}
-            if(++entries>20000||files>=2000||bytes>64*1024*1024||result.hits.size()>=2000){result.warning=QStringLiteral("达到搜索上限，结果不完整；请缩小工作区或搜索范围");return result;}
+            if(++entries>20000||files>=2000||result.hits.size()>=2000){result.warning=QStringLiteral("达到搜索上限，结果不完整；请缩小工作区或搜索范围");return result;}
             const auto path=directory.isEmpty()?entry.name:directory+'/'+entry.name;
             if(entry.kind==WorkspaceDirectoryEntry::Kind::Directory){if(entry.name!=".git"&&entry.name!=".svn")pending.append(path);continue;}
             if(entry.kind!=WorkspaceDirectoryEntry::Kind::File||(!path.endsWith(".md",Qt::CaseInsensitive)&&!path.endsWith(".markdown",Qt::CaseInsensitive)))continue;
+            constexpr qsizetype searchBudget = 64 * 1024 * 1024;
+            const auto remaining = searchBudget - bytes;
+            if (remaining == 0) { result.warning = QStringLiteral("达到 64 MiB 搜索上限，结果不完整"); return result; }
             ++files;QByteArray content;QString identity;
+            qsizetype consumed = 0;
             auto buffer=buffers.constFind(path);
 #ifdef Q_OS_WIN
             if(buffer==buffers.cend())for(auto it=buffers.cbegin();it!=buffers.cend();++it)if(it.key().compare(path,Qt::CaseInsensitive)==0){buffer=it;break;}
 #endif
-            if(buffer!=buffers.cend()){const auto object=root->inspect(path);if(!buffer->ready||!object.ok()||object.identity!=buffer->identity){++skipped;continue;}content=buffer->utf8;identity=buffer->identity;}
-            else{const auto read=root->read(path,DocumentSession::AdmissionSourceLimit+3);if(!read.ok()){++skipped;continue;}content=read.bytes;identity=read.identity;if(content.startsWith("\xef\xbb\xbf"))content.remove(0,3);}
-            bool valid=false;const auto text=decodeUtf8Literal(content,&valid);bytes+=content.size();if(!valid||content.size()>DocumentSession::AdmissionSourceLimit){++skipped;continue;}
+            if(buffer!=buffers.cend()){const auto object=root->inspect(path);if(!buffer->ready||!object.ok()||object.identity!=buffer->identity){++skipped;continue;}content=buffer->utf8;identity=buffer->identity;consumed=content.size();}
+            else{const auto read=root->read(path, qMin<qsizetype>(DocumentSession::AdmissionSourceLimit + 3, remaining));if(!read.ok()){++skipped;continue;}content=read.bytes;identity=read.identity;consumed=content.size();if(content.startsWith("\xef\xbb\xbf"))content.remove(0,3);}
+            if (consumed > remaining) { ++skipped; continue; }
+            bytes += consumed;
+            bool valid = false;
+            const auto text = decodeUtf8Literal(content, &valid);
+            if (!valid || content.contains('\0') || content.size() > DocumentSession::AdmissionSourceLimit){++skipped;continue;}
             const auto found=findText(text,query,false,false,2001-int(result.hits.size()));const auto hash=QCryptographicHash::hash(content,QCryptographicHash::Sha256);
-            for(const auto &match:found.items){if(cancel->load()){result.cancelled=true;return result;}if(result.hits.size()>=2000){result.warning=QStringLiteral("匹配超过 2000 项，结果不完整");return result;}const auto start=text.left(match.start).toUtf8().size();const auto end=start+text.mid(match.start,match.length).toUtf8().size();const auto left=match.start==0?0:text.lastIndexOf('\n',match.start-1)+1;const auto right=text.indexOf('\n',match.start);auto excerpt=text.mid(left,right<0?text.size()-left:right-left).trimmed();if(excerpt.size()>160)excerpt=excerpt.left(157)+QStringLiteral("…");result.hits.append({path,identity,excerpt,hash,start,end,int(text.left(match.start).count('\n')+1)});}
+            const QStringView view(text);
+            qsizetype previous = 0, byteOffset = 0, lineStart = 0;
+            int lineNumber = 1;
+            for (const auto &match : found.items) {
+                if (cancel->load()) { result.cancelled = true; return result; }
+                if (result.hits.size() >= 2000) { result.warning = QStringLiteral("匹配超过 2000 项，结果不完整"); return result; }
+                for (auto pos = previous; pos < match.start; ++pos) {
+                    const auto ch = view[pos];
+                    if (ch == '\n' || (ch == '\r' && (pos + 1 == view.size() || view[pos + 1] != '\n'))) {
+                        ++lineNumber;
+                        lineStart = pos + 1;
+                    }
+                }
+                byteOffset += view.sliced(previous, match.start - previous).toUtf8().size();
+                previous = match.start;
+                const auto end = byteOffset + view.sliced(match.start, match.length).toUtf8().size();
+                auto start = qMax<qsizetype>(lineStart, match.start - 64);
+                if (start < view.size() && view[start].isLowSurrogate()) ++start;
+                auto last = start;
+                while (last < view.size() && last - start < 157 && view[last] != '\r' && view[last] != '\n') ++last;
+                if (last < view.size() && view[last].isLowSurrogate()) --last;
+                auto excerpt = view.sliced(start, last - start).trimmed().toString();
+                if (start > lineStart) excerpt.prepend(QChar(0x2026));
+                if (last < view.size() && view[last] != '\r' && view[last] != '\n') excerpt.append(QChar(0x2026));
+                result.hits.append({path, identity, excerpt, hash, byteOffset, end, lineNumber});
+            }
         }
     }
     if(skipped)result.warning=QStringLiteral("%1 个条目未读取（权限、编码、容量或正在输入）；结果可能不完整").arg(skipped);return result;
@@ -68,7 +101,18 @@ void WorkspaceSearch::start(){
     if (updateTasksBlocked()) return;
     cancel();m_hits.clear();m_list->clear();const auto query=m_query->text();if(query.isEmpty()||!m_root){m_status->setText(QStringLiteral("请打开工作区并输入搜索词"));return;}
     const auto *workspace = qobject_cast<WorkspaceWindow *>(window());
-    QHash<QString,SearchBuffer> buffers;if(m_manager)for(auto *document:m_manager->documents()){if(workspace && document->scope()!=workspace->scope())continue;const auto path=QDir(m_root->rootPath()).relativeFilePath(document->path());if(path==".."||path.startsWith("../")||QDir::isAbsolutePath(path))continue;const auto snapshot=document->session()->snapshot();buffers[path]={snapshot.utf8,document->identity(),snapshot.result==EditResult::Applied};}
+    QHash<QString, SearchBuffer> buffers;
+    qsizetype captured = 0;
+    if (m_manager) for (auto *document : m_manager->documents()) {
+        if (workspace && document->scope() != workspace->scope()) continue;
+        const auto path = QDir(m_root->rootPath()).relativeFilePath(document->path());
+        if (path == ".." || path.startsWith("../") || QDir::isAbsolutePath(path)) continue;
+        DocumentSnapshot snapshot;
+        if (captured < 64 * 1024 * 1024) snapshot = document->session()->snapshot();
+        const bool ready = snapshot.result == EditResult::Applied && snapshot.utf8.size() <= 64 * 1024 * 1024 - captured;
+        if (ready) captured += snapshot.utf8.size();
+        buffers[path] = {ready ? snapshot.utf8 : QByteArray(), document->identity(), ready};
+    }
     const auto generation=m_generation;const auto root=m_root;const auto token=m_cancel=std::make_shared<std::atomic_bool>(false);m_status->setText(QStringLiteral("正在搜索…"));auto *watcher=new QFutureWatcher<WorkspaceMatches>(this);
     connect(watcher,&QFutureWatcher<WorkspaceMatches>::finished,this,[this,watcher,generation]{const auto result=watcher->result();watcher->deleteLater();if(generation!=m_generation||result.cancelled)return;m_hits=result.hits;for(const auto &hit:m_hits){auto *item=new QListWidgetItem(QStringLiteral("%1:%2\n%3").arg(hit.path).arg(hit.line).arg(hit.excerpt),m_list);item->setToolTip(item->text());}m_status->setText(QStringLiteral("%1 个匹配%2").arg(m_hits.size()).arg(result.warning.isEmpty()?QString():"\n"+result.warning));});watcher->setFuture(QtConcurrent::run([root,query,buffers,token]{return searchWorkspace(root,query,buffers,token);}));
 }

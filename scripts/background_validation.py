@@ -77,6 +77,16 @@ def execute(command, environment, log, timeout):
     return content, time.monotonic() - started
 
 
+def read_qtest_report(path, fallback=None):
+    raw = path.read_bytes()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if fallback is None and os.name != "nt":
+            raise
+        return raw.decode(fallback or "mbcs")
+
+
 def check_report(content):
     match = re.search(r"Totals:\s+(\d+) passed,\s+(\d+) failed,\s+(\d+) skipped", content)
     if not match or int(match[2]) or int(match[3]) or FATAL.search(content):
@@ -128,7 +138,7 @@ def validate(build, environment):
             report.unlink(missing_ok=True)
             execute([build / f"xdnote_{group}_tests{suffix}", *functions, "-o", "-,txt", "-o", f"{report},txt"],
                     env, evidence / f"{group}.log", 150)
-            result["tests"][group] = {"passedIncludingFixtures": check_report(report.read_text(encoding="utf-8"))}
+            result["tests"][group] = {"passedIncludingFixtures": check_report(read_qtest_report(report))}
             print(f"Background {group}: passed", flush=True)
         for operation, size, variant in cases():
             label = f"{operation}-{size}-{variant}"

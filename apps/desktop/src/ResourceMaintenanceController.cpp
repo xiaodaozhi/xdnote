@@ -91,7 +91,7 @@ bool ResourceMaintenanceController::start(bool maintain) {
     for (auto *document : m_manager->documents()) {
         const auto path = relativePath(document->path()); if (path.isEmpty()) continue;
         ++count;
-        const auto found = std::find_if(captured.cbegin(), captured.cend(), [&](const auto &source) { return source.path == path; });
+        const auto found = std::find_if(captured.cbegin(), captured.cend(), [&](const auto &source) { return source.path == path && source.snapshot.documentId == document->session()->documentId(); });
         const auto current = document->session()->snapshot();
         if (found == captured.cend() || found->identity != document->identity() || current.result != EditResult::Applied
             || current.documentId != found->snapshot.documentId || current.revision != found->snapshot.revision || current.utf8 != found->snapshot.utf8) return reject(QStringLiteral("预览后打开会话已变化：%1").arg(path));
@@ -120,8 +120,8 @@ void ResourceMaintenanceController::finish(ResourceMaintenanceResult result) {
         selections.append({pane->editor(), m_preview.actualPaths.value(path, path), qsizetype(pane->editor()->send(SCI_GETANCHOR)), qsizetype(pane->editor()->send(SCI_GETCURRENTPOS))});
     }
     if (result.move.status == WorkspaceMoveStatus::Moved) {
-        for (auto document : m_open) {
-            if (!document || document->closed()) continue;
+        for (auto *document : m_manager->documents()) {
+            if (!document || document->closed() || !document->maintainingResources()) continue;
             const auto lexical = relativePath(document->path());
             const auto oldPath = m_preview.actualPaths.value(lexical, lexical), newPath = request.retargetOnly ? oldPath : movedResourcePath(oldPath, request);
             if (oldPath == newPath) continue;
@@ -152,7 +152,7 @@ void ResourceMaintenanceController::finish(ResourceMaintenanceResult result) {
             }
         }
     } else if (result.move.status == WorkspaceMoveStatus::Uncertain) {
-        for (auto document : m_open) if (document && movedResourcePath(relativePath(document->path()), request) != relativePath(document->path()))
+        for (auto *document : m_manager->documents()) if (document && document->maintainingResources() && movedResourcePath(relativePath(document->path()), request) != relativePath(document->path()))
             m_manager->reportWorkspaceProblem(document, QStringLiteral("移动结果不确定，当前编辑已保留。请检查原位置、目标位置与恢复位置后另存为。"), m_operation);
     }
     m_manager->endWorkspaceOperation(m_operation); m_operation = {}; m_busy = false; m_result = std::move(result);

@@ -1,4 +1,5 @@
 #include "SourceEditor.h"
+#include <QTimer>
 #include "Shortcuts.h"
 #include <QWheelEvent>
 #include <QMouseEvent>
@@ -196,6 +197,22 @@ SourceEditor::SourceEditor(DocumentSession *session, QWidget *parent, Appearance
     send(SCI_STYLESETSIZEFRACTIONAL, STYLE_DEFAULT, qRound(points * 100));
     connect(m_appearance, &Appearance::changed, this, &SourceEditor::applyAppearance);
     connect(m_appearance->preferences(), &Preferences::changed, this, [this](const QString &section) { if (section == "editor") applyPreferences(); });
+    connect(this, &ScintillaEditBase::modified, this, [this](Scintilla::ModificationFlags flags,
+            Scintilla::Position position, Scintilla::Position, Scintilla::Position added) {
+        if (!(int(flags) & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT))) return;
+        const int line = int(send(SCI_LINEFROMPOSITION, position));
+        const int count = int(send(SCI_GETLINECOUNT));
+        const int shift = int(added);
+        if (count - shift != m_lineStates.size() || line >= m_lineStates.size()) {
+            m_lineStates.clear(); m_firstDirty = 0; m_lastDirty = count - 1; return;
+        }
+        if (shift > 0) m_lineStates.insert(line + 1, shift, LineState{});
+        else if (shift < 0) m_lineStates.remove(line + 1, -shift);
+        if (line <= m_lastDirty) m_lastDirty += shift;
+        const int first = qMax(0, line - 1);
+        m_firstDirty = m_firstDirty < 0 ? first : qMin(first, m_firstDirty);
+        m_lastDirty = qMax(m_lastDirty, line + qMax(shift, 0) + 1);
+    });
     applyAppearance();
     applyPreferences();
     send(SCI_SETMARGINLEFT, 0, 16);
@@ -209,10 +226,17 @@ SourceEditor::SourceEditor(DocumentSession *session, QWidget *parent, Appearance
         QAccessible::updateAccessibility(&event);
     });
     connect(session, &DocumentSession::changed, this, [this] {
-        restyle();
-        QAccessibleValueChangeEvent event(this, contents(this));
-        QAccessible::updateAccessibility(&event);
-    }, Qt::QueuedConnection);
+        if (m_styleQueued) return;
+        m_styleQueued = true;
+        QTimer::singleShot(0, this, [this] {
+            m_styleQueued = false;
+            restyle();
+            if (QAccessible::isActive()) {
+                QAccessibleValueChangeEvent event(this, contents(this));
+                QAccessible::updateAccessibility(&event);
+            }
+        });
+    });
     connect(session, &QObject::destroyed, this, [this] { send(SCI_SETREADONLY, true); });
     send(SCI_SETREADONLY, session->isReadOnly());
     m_lastAnchor = send(SCI_GETANCHOR); m_lastCursor = send(SCI_GETCURRENTPOS);
@@ -272,26 +296,47 @@ void SourceEditor::applyAppearance() {
     // Highlight the background so selected and unselected text share the same shaping.
     send(SCI_SETSELBACK, true, ref(m_appearance->accentColor("soft")));
     applyPreferences();
+    m_lineStates.clear();
     restyle();
 }
 void SourceEditor::restyle() {
     if (!m_session || m_session->isClosing()) return;
-    const auto snapshot = m_session->snapshot();
-    if (snapshot.result != EditResult::Applied) return;
+    const int count = int(send(SCI_GETLINECOUNT));
+    if (m_lineStates.size() != count) {
+        m_lineStates.resize(count);
+        m_firstDirty = 0; m_lastDirty = count - 1;
+    }
+    if (m_firstDirty < 0 || m_firstDirty >= count) return;
+    auto state = m_firstDirty > 0 ? m_lineStates.at(m_firstDirty - 1) : LineState{};
     const auto style = [this](qsizetype first, qsizetype length, int number) {
         send(SCI_STARTSTYLING, uptr_t(first)); send(SCI_SETSTYLING, uptr_t(length), number);
     };
-    style(0, snapshot.utf8.size(), 0);
-    qsizetype offset = 0; bool fenced = false, blockComment=false;char fence=0;int fenceCount=0;QByteArray language;qsizetype codeBudget=0;
-    const QSet<QByteArray> keywords={"fn","let","mut","pub","use","struct","impl","return","if","else","for","while","const","class","function","import","from","def","true","false","null","None","int","void","auto","async","await","var","enum","match","break","continue","switch","case","export","static","namespace","public","private","bool"};
-    for (const auto &line : snapshot.utf8.split('\n')) {
+    static const QSet<QByteArray> keywords={"fn","let","mut","pub","use","struct","impl","return","if","else","for","while","const","class","function","import","from","def","true","false","null","None","int","void","auto","async","await","var","enum","match","break","continue","switch","case","export","static","namespace","public","private","bool"};
+    for (int number = m_firstDirty; number < count; ++number) {
+        const auto offset = send(SCI_POSITIONFROMLINE, number);
+        const auto end = send(SCI_GETLINEENDPOSITION, number);
+        const auto length = send(SCI_LINELENGTH, number);
+        QByteArray line(length + 1, '\0');
+        send(SCI_GETLINE, number, reinterpret_cast<sptr_t>(line.data()));
+        line.resize(end - offset);
+        style(offset, length, 0);
+        const bool fenced = state.fence != 0;
+        const char fence = state.fence < 0 ? '~' : '`';
+        const int fenceCount = qAbs(state.fence);
+        auto &blockComment = state.blockComment;
+
         const auto trimmed = line.trimmed();
         int ticks=0;if(!trimmed.isEmpty()&&(trimmed[0]=='`'||trimmed[0]=='~'))while(ticks<trimmed.size()&&trimmed[ticks]==trimmed[0])++ticks;
-        if(ticks>=3&&(!fenced||(trimmed[0]==fence&&ticks>=fenceCount&&trimmed.mid(ticks).trimmed().isEmpty()))){style(offset,line.size(),2);if(fenced){fenced=false;}else{fenced=true;fence=trimmed[0];fenceCount=ticks;language=trimmed.mid(ticks).trimmed().toLower();blockComment=false;codeBudget=0;}}
-        else if (fenced) {style(offset,line.size(),2);codeBudget+=line.size();if(codeBudget<=128*1024){
+        if(ticks>=3&&(!fenced||(trimmed[0]==fence&&ticks>=fenceCount&&trimmed.mid(ticks).trimmed().isEmpty()))){style(offset,line.size(),2);if (fenced) state = {};
+            else {
+                state.fence = trimmed[0] == '~' ? -ticks : ticks;
+                const auto language = trimmed.mid(ticks).trimmed().toLower();
+                state.hashComments = language == "python" || language == "py" || language == "sh" || language == "bash";
+            }}
+        else if (fenced) {style(offset,line.size(),2);state.codeBytes = qMin(128 * 1024 + 1, state.codeBytes + int(line.size()));if(state.codeBytes<=128*1024){
             for(qsizetype at=0;at<line.size();){const auto start=at;int number=0;const char ch=line[at];
                 if(blockComment||(ch=='/'&&at+1<line.size()&&line[at+1]=='*')){if(!blockComment)at+=2;blockComment=true;while(at<line.size()){if(at+1<line.size()&&line[at]=='*'&&line[at+1]=='/'){at+=2;blockComment=false;break;}++at;}number=7;}
-                else if((ch=='/'&&at+1<line.size()&&line[at+1]=='/')||(ch=='#'&&(language=="python"||language=="py"||language=="sh"||language=="bash"))){at=line.size();number=7;}
+                else if((ch=='/'&&at+1<line.size()&&line[at+1]=='/')||(ch=='#'&&state.hashComments)){at=line.size();number=7;}
                 else if(ch=='\''||ch=='"'||ch=='`'){++at;bool escaped=false;while(at<line.size()){const char next=line[at++];if(!escaped&&next==ch)break;escaped=!escaped&&next=='\\';}number=5;}
                 else if(ch>='0'&&ch<='9'){++at;while(at<line.size()&&((line[at]>='0'&&line[at]<='9')||(line[at]>='a'&&line[at]<='f')||(line[at]>='A'&&line[at]<='F')||line[at]=='.'||line[at]=='x'||line[at]=='_'))++at;number=6;}
                 else if((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||ch=='_'||ch=='$'){++at;while(at<line.size()&&((line[at]>='a'&&line[at]<='z')||(line[at]>='A'&&line[at]<='Z')||(line[at]>='0'&&line[at]<='9')||line[at]=='_'||line[at]=='$'))++at;if(keywords.contains(line.mid(start,at-start)))number=4;}
@@ -307,8 +352,11 @@ void SourceEditor::restyle() {
                 style(offset + start, end - start + 1, 2); start = line.indexOf('`', end + 1);
             }
         }
-        offset += line.size() + 1;
+        const bool converged = state == m_lineStates.at(number);
+        m_lineStates[number] = state;
+        if (number >= m_lastDirty && converged) break;
     }
+    m_firstDirty = m_lastDirty = -1;
 }
 
 bool SourceEditor::compositionPending() const {

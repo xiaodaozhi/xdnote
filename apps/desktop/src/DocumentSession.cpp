@@ -51,6 +51,7 @@ DocumentSession::DocumentSession(const QByteArray &utf8, QObject *parent) : QObj
     m_owner->send(SCI_SETSAVEPOINT);
     m_savedUtf8 = utf8;
     connect(m_owner.get(), &ScintillaEditBase::notifyChange, this, [this] {
+        m_dirty.reset();
         m_pending = true;
         scheduleFlush();
     });
@@ -71,7 +72,8 @@ void DocumentSession::attach(SourceEditor *view) {
 bool DocumentSession::isReadOnly() const { return m_closing || m_resourceBusy || m_owner->send(SCI_GETREADONLY) != 0; }
 bool DocumentSession::isDirty() const {
     Q_ASSERT(QThread::currentThread() == thread());
-    return m_owner->send(SCI_GETLENGTH) > AdmissionSourceLimit || bytes() != m_savedUtf8;
+    if (!m_dirty.has_value()) m_dirty = m_owner->send(SCI_GETLENGTH) != m_savedUtf8.size() || bytes() != m_savedUtf8;
+    return *m_dirty;
 }
 
 bool DocumentSession::isComposing() const {
@@ -279,6 +281,7 @@ EditResult DocumentSession::confirmSaved(const DocumentSnapshot &saved) {
     if (saved.result != EditResult::Applied || saved.documentId != m_documentId || saved.utf8.size() > AdmissionSourceLimit
         || saved.revision < m_savedRevision || saved.revision > m_revision)
         return EditResult::StaleRevision;
+    m_dirty.reset();
     m_savedUtf8 = saved.utf8;
     m_savedRevision = saved.revision;
     if (!isBusy() && !isComposing() && bytes() == m_savedUtf8) m_owner->send(SCI_SETSAVEPOINT);
@@ -307,6 +310,7 @@ EditResult DocumentSession::reloadText(const QByteArray &utf8, quint64 expectedR
         m_owner->send(SCI_REPLACETARGET, uptr_t(utf8.size()), reinterpret_cast<sptr_t>(utf8.constData()));
         m_owner->send(SCI_ENDUNDOACTION);
         m_owner->send(SCI_SETREADONLY, readOnly);
+        m_dirty.reset();
         m_savedUtf8 = utf8;
         m_owner->send(SCI_SETSAVEPOINT);
     }
