@@ -56,8 +56,8 @@ FileApplication::FileApplication(QObject *parent, QString settingsPath, Presenta
     m_updates->bindPreferences(m_appearance.preferences());
     connect(m_updates, &UpdateController::quitForUpdate, qApp, &QCoreApplication::quit);
     m_recovery=new RecoveryStore(settingsPath.isEmpty()?QString():settingsPath+".recovery",this);
-    const auto stored=m_recovery->state();m_lastSession=stored["documents"].toArray();
-    for(const auto &value:m_lastSession){const auto item=value.toObject();m_unrestored[item["id"].toString()]=item;if(!m_recoveryOrder.contains(item["id"].toString()))m_recoveryOrder.append(item["id"].toString());}
+    const auto stored=m_recovery->state();
+    for(const auto &value:stored["documents"].toArray()){const auto item=value.toObject();m_unrestored[item["id"].toString()]=item;if(!m_recoveryOrder.contains(item["id"].toString()))m_recoveryOrder.append(item["id"].toString());}
     for(const auto &value:stored["drafts"].toArray()){const auto item=value.toObject();m_unrestored[item["id"].toString()]=item;if(!m_recoveryOrder.contains(item["id"].toString()))m_recoveryOrder.append(item["id"].toString());}
     for(auto it=m_unrestored.begin();it!=m_unrestored.end();)if(it->value("path").toString().isEmpty()&&!it->contains("content"))it=m_unrestored.erase(it);else ++it;
     m_recoveryTimer.setInterval(2000);connect(&m_recoveryTimer,&QTimer::timeout,this,&FileApplication::captureRecovery);if(!settingsPath.isEmpty())m_recoveryTimer.start();
@@ -458,7 +458,17 @@ bool FileApplication::eventFilter(QObject *target, QEvent *event) {
 }
 void FileApplication::captureRecovery(){
     if(!m_recovery||m_destroying)return;
-    QJsonArray current,drafts;QSet<QString> live;
+    QJsonArray documents, drafts;
+    const auto appendRecovery = [&documents, &drafts](QJsonObject item) {
+        if (item.contains("content")) {
+            drafts.append(item);
+            item.remove("content");
+        } else if (item.value("path").toString().isEmpty()) {
+            return;
+        }
+        documents.append(item);
+    };
+    QSet<QString> live;
     QList<QPointer<SingleFileWindow>> ordered;for(auto *workspace:m_workspaces)for(auto *pane:workspace->panes())ordered.append(pane);for(auto *pane:m_windows)if(pane->isWindow())ordered.append(pane);
     for(auto pane:ordered){if(!pane||!pane->document()||pane->document()->closed())continue;QPointer<FileDocument> doc=pane->document();const auto id=doc->session()->documentId().toString(QUuid::WithoutBraces);live.insert(id);
         const bool needsDraft = (doc->dirty() || doc->untitled()) && !(m_updateRecoverySealed && pane->discardPreparedForUpdate());
@@ -482,23 +492,17 @@ void FileApplication::captureRecovery(){
         if(auto *editor=pane->editor()){item["cursor"]=int(editor->send(SCI_GETCURRENTPOS));item["anchor"]=int(editor->send(SCI_GETANCHOR));item["line"]=int(editor->send(SCI_GETFIRSTVISIBLELINE));}
         if(pane->preview())item["readerY"]=pane->preview()->readingPosition().y();
         if (content.isString()) item["content"] = content;
-        m_liveRecovery[id]=item;current.append(item);if(item.contains("content"))drafts.append(item);
+        m_liveRecovery[id] = item;
+        appendRecovery(std::move(item));
     }
     for(auto it=m_liveRecovery.begin();it!=m_liveRecovery.end();)if(!live.contains(it.key())){m_recoveryRevisions.remove(it.key());it=m_liveRecovery.erase(it);}else ++it;
-    for(const auto &item:m_unrestored){if(item.contains("content"))drafts.append(item);current.append(item);}
-    const bool closingWorkspace = std::any_of(m_workspaces.cbegin(), m_workspaces.cend(), [](const auto *window) { return window->closingWorkspace(); });
-    if(!current.isEmpty()&&!m_quitting&&!closingWorkspace){m_lastSession={};for(const auto &value:current){auto item=value.toObject();item.remove("content");m_lastSession.append(item);}}
-    if (closingWorkspace || m_quitting) {
-        // A draft may acquire a permanent path when the user saves it in the close prompt.
-        for (qsizetype i = 0; i < m_lastSession.size(); ++i) {
-            const auto id = m_lastSession.at(i).toObject().value("id").toString();
-            if (!m_liveRecovery.contains(id)) continue;
-            auto item = m_liveRecovery.value(id);
-            item.remove("content"); m_lastSession[i] = item;
-        }
+    // An accepted close removes the document from the snapshot even while
+    // other tabs are still being closed or waiting for a decision.
+    for (const auto &id : m_recoveryOrder) {
+        const auto entry = m_unrestored.constFind(id);
+        if (entry != m_unrestored.cend()) appendRecovery(entry.value());
     }
-    QSet<QString> draftIds;for(const auto &value:drafts)draftIds.insert(value.toObject()["id"].toString());QJsonArray retained;for(const auto &value:m_lastSession){const auto entry=value.toObject();if(!entry["path"].toString().isEmpty()||draftIds.contains(entry["id"].toString()))retained.append(value);}m_lastSession=retained;
-    m_recovery->save({{"schemaVersion",1},{"documents",m_lastSession},{"drafts",drafts}});
+    m_recovery->save({{"schemaVersion", 1}, {"documents", documents}, {"drafts", drafts}});
 }
 void FileApplication::applyRestoredState(SingleFileWindow *pane,const QJsonObject &entry){
     const int mode=entry["mode"].toInt();pane->setViewMode(mode==2&&pane->embedded()?SingleFileWindow::ViewMode::Split:mode==1?SingleFileWindow::ViewMode::Source:SingleFileWindow::ViewMode::Reading);pane->setContentZoom(qBound(50,entry["zoom"].toInt(100),200));
@@ -520,7 +524,6 @@ void FileApplication::discardPreviousSession() {
     if (m_restoring || m_recoveryDismissed || m_unrestored.isEmpty()) return;
     const QSet<QString> ids(m_unrestored.keyBegin(), m_unrestored.keyEnd());
     if (!m_recovery->discardEntries(ids)) return;
-    m_lastSession = m_recovery->state().value("documents").toArray();
     m_unrestored.clear();
     m_recoveryOrder.clear();
     m_confirmingRecoveryDiscard = false;

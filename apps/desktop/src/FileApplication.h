@@ -4,7 +4,6 @@
 #include "WindowGeometry.h"
 #include "NavigationStore.h"
 #include <QSet>
-#include <QJsonArray>
 #include <QPointer>
 namespace xdnote {
 class SingleFileWindow;
@@ -66,7 +65,6 @@ private:
     QHash<QString,QJsonObject> m_unrestored,m_liveRecovery;
     QHash<QUuid,QJsonObject> m_restoreRequests;
     QHash<QString, quint64> m_recoveryRevisions;
-    QJsonArray m_lastSession;
     QStringList m_recoveryOrder;
     bool m_restoring = false;
     bool m_recoveryDismissed = false;

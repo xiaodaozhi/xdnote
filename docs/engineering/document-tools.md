@@ -20,4 +20,4 @@ PDF 使用 Qt 原生 `QTextDocument`／`QPdfWriter`，只接收上述生成内�
 
 ## 查找与恢复
 
-工作区和独立窗口共用原文查找替换栏，工作区全文搜索使用受控目录读取、当前缓冲区与内容身份定位；边界见[文档工具规格](../product/document-tools.md)。恢复记录由应用配置目录中的独立状态文件保存，重新打开前显式选择，未保存内容恢复为副本并要求另存为。快捷键通过共享命令表与偏好服务更新，不绕过原文会话。定向入口为 `python scripts/desktop.py test --suite tools`，具体工具链参数沿用[开发构建](developer-build.md)。
+工作区和独立窗口共用原文查找替换栏，工作区全文搜索使用受控目录读取、当前缓冲区与内容身份定位；边界见[文档工具规格](../product/document-tools.md)。恢复快照记录仍打开的文档及尚待恢复的旧记录，在应用退出时先完成最终写入再释放单实例锁。未保存内容恢复为副本并要求另存为。快捷键通过共享命令表与偏好服务更新，不绕过原文会话。定向入口为 `python scripts/desktop.py test --suite tools`，具体工具链参数沿用[开发构建](developer-build.md)。

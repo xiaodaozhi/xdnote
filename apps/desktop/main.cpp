@@ -44,8 +44,8 @@ int main(int argc, char **argv) {
     parser.addPositionalArgument("files", QStringLiteral("要打开的本地 Markdown 文件"), "[files…]"); parser.process(application);
     QStringList paths;
     for (const auto &path : parser.positionalArguments()) paths.append(QDir::isAbsolutePath(path) ? path : QDir::currentPath() + '/' + path);
-    xdnote::SingleInstance instance;
     xdnote::FileApplication *windows = nullptr;
+    xdnote::SingleInstance instance;
     const auto result = instance.start(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation), paths, [&windows](const QStringList &files) {
         if (!windows) return;
         if (files.isEmpty()) windows->activate(); else for (const auto &path : files) windows->openExternal(path);
@@ -54,5 +54,8 @@ int main(int argc, char **argv) {
     if (result == xdnote::SingleInstance::Result::Error) { std::fprintf(stderr, "%s\n", instance.error().toUtf8().constData()); QMessageBox::critical(nullptr, QStringLiteral("xdnote"), instance.error()); return 1; }
     xdnote::FileApplication desktop(&application, xdnote::BuildInfo::settingsScope(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)) + "/settings.json"); windows = &desktop;
     if (paths.isEmpty()) desktop.workspaceWindow(); else for (const auto &path : paths) desktop.openExternal(path);
-    const int code = application.exec(); windows = nullptr; instance.stop(); return code;
+    const int code = application.exec();
+    windows = nullptr;
+    // Desktop flushes recovery before the single-instance lock is released.
+    return code;
 }
