@@ -48,6 +48,16 @@ namespace {
 QJsonObject mainTokens() { return visualTokens().value("windows").toObject().value("main").toObject(); }
 int tabToken(const char *key) { return visualTokens().value("tabs").toObject().value(key).toInt(); }
 int tabContentY(int rowHeight, int itemHeight) { const int top = tabToken("topInset"); return top + (rowHeight - top - itemHeight) / 2; }
+QPainterPath openTabOutline(const QRect &surface, int borderWidth) {
+    const qreal half = borderWidth / 2.0;
+    const auto edge = QRectF(surface).adjusted(half, half, -half, 0);
+    QPainterPath outline;
+    outline.moveTo(edge.bottomLeft());
+    outline.lineTo(edge.topLeft());
+    outline.lineTo(edge.topRight());
+    outline.lineTo(edge.bottomRight());
+    return outline;
+}
 int navToken(const char *key) { return visualTokens().value("navigation").toObject().value(key).toInt(); }
 QUuid tabId(QTabBar *tabs, int index) { return tabs->tabData(index).toMap().value("id").toUuid(); }
 class WorkspaceTabStyle final : public QProxyStyle {
@@ -89,8 +99,10 @@ protected:
         const int border = visualTokens().value("controls").toObject().value("borderWidth").toInt(); painter.fillRect(QRect(0, height() - border, width(), border), m_appearance->color("border"));
         const int moving = dragIndex();
         if ((m_dragging || m_settling) && moving >= 0) {
-            painter.setPen(QPen(m_appearance->color("border"),1,Qt::DashLine)); painter.setBrush(m_appearance->accentColor("soft"));
-            painter.drawRoundedRect(tabRect(moving).adjusted(2,tabToken("topInset"),-2,-2),tabToken("cornerRadius"),tabToken("cornerRadius"));
+            // The strip already supplies the bottom edge of the vacant slot.
+            const auto slot = tabRect(moving).adjusted(2, tabToken("topInset"), -2, -border);
+            painter.fillRect(slot, m_appearance->accentColor("soft"));
+            painter.strokePath(openTabOutline(slot, border), QPen(m_appearance->color("border"), border, Qt::DashLine, Qt::FlatCap, Qt::MiterJoin));
         }
         for (int i = 0; i < count(); ++i) {
             if ((m_dragging || m_settling) && i == moving) continue;
@@ -101,14 +113,17 @@ protected:
     void paintTab(QPainter &painter,int i,const QRect &rect,bool raised){
             painter.setFont(font());
             const auto data = tabData(i).toMap(); const bool active = i == currentIndex();
-            const int border=1;
-            const auto surface = QRectF(rect).adjusted(border / 2.0, tabToken("topInset") + border / 2.0, -border / 2.0, 0); const qreal radius = tabToken("cornerRadius");
-            if(raised){paintPopupShell(painter,QRectF(rect).adjusted(.5,3.5,-.5,-3.5),m_appearance->color("surface"),m_appearance->color("border"),int(radius),4);}
-            else if (active || i == m_hover) {
-                QPainterPath outline; outline.moveTo(surface.left(), height()); outline.lineTo(surface.left(), surface.top() + radius); outline.quadTo(surface.left(), surface.top(), surface.left() + radius, surface.top()); outline.lineTo(surface.right() - radius, surface.top()); outline.quadTo(surface.right(), surface.top(), surface.right(), surface.top() + radius); outline.lineTo(surface.right(), height());
-                painter.fillPath(outline, m_appearance->color(active ? "background" : "codeSurface"));
-                if (active) { painter.setPen(QPen(m_appearance->color("border"), border)); painter.setBrush(Qt::NoBrush); painter.drawPath(outline); }
-                else painter.fillRect(QRect(rect.left(), height() - border, rect.width(), border), m_appearance->color("border"));
+            const int border = visualTokens().value("controls").toObject().value("borderWidth").toInt();
+            if (raised) {
+                paintPopupShell(painter, QRectF(rect).adjusted(.5, 3.5, -.5, -3.5), m_appearance->color("surface"), m_appearance->color("border"), 0, 4);
+            } else if (active || i == m_hover) {
+                const auto surface = rect.adjusted(0, tabToken("topInset"), 0, 0);
+                painter.fillRect(surface, m_appearance->color(active ? "background" : "codeSurface"));
+                if (active) {
+                    painter.strokePath(openTabOutline(surface, border), QPen(m_appearance->color("border"), border, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+                } else {
+                    painter.fillRect(QRect(rect.left(), height() - border, rect.width(), border), m_appearance->color("border"));
+                }
             }
             if (!active && i + 1 != currentIndex()) { painter.setPen(QPen(m_appearance->color("border"), border)); painter.drawLine(QPointF(rect.right() + .5, tabToken("separatorInset")), QPointF(rect.right() + .5, height() - tabToken("separatorInset"))); }
             const int left = rect.x() + tabToken("padding"); const QRect icon(left, tabContentY(height(), 16), 16, 16);
@@ -116,7 +131,11 @@ protected:
             painter.setPen(m_appearance->color(active ? "text" : "textSecondary")); const QRect textRect = rect.adjusted(tabToken("padding") + 24, tabToken("topInset"), -tabToken("closeHit") - tabToken("closeInset") - 4, 0);
             painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, fontMetrics().elidedText(data.value("title").toString(), Qt::ElideMiddle, textRect.width()));
             if(raised)themedIcon("close",m_appearance->color("textSecondary")).paint(&painter,QRect(rect.right()+1-tabToken("closeInset")-tabToken("closeHit")/2-6,tabContentY(height(),12),12,12));
-            if (!raised&&active && hasFocus() && InputModality::forApplication()->keyboardNavigation()) { painter.setBrush(Qt::NoBrush); painter.setPen(QPen(m_appearance->accentColor(), 2)); painter.drawRoundedRect(rect.adjusted(3, 3, -3, -3), radius, radius); }
+            if (!raised && active && hasFocus() && InputModality::forApplication()->keyboardNavigation()) {
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(m_appearance->accentColor(), 2, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+                painter.drawRect(rect.adjusted(3, 3, -3, -3));
+            }
     }
     void keyPressEvent(QKeyEvent *event) override { if(event->key()==Qt::Key_Escape&&(m_dragging||!m_pressId.isNull())){finishDrag(true);event->accept();return;}if (event->key() == Qt::Key_Delete && currentIndex() >= 0) { InputModality::forApplication()->clear(); if (closeRequested) closeRequested(tabId(this, currentIndex())); event->accept(); } else QTabBar::keyPressEvent(event); }
     void mousePressEvent(QMouseEvent*e)override{if(e->button()==Qt::LeftButton){finishDrag(false);const int i=tabAt(e->position().toPoint());if(i>=0){m_pressId=tabId(this,i);m_press=e->position().toPoint();m_grabOffset=m_press.x()-tabRect(i).left();m_original.clear();for(int j=0;j<count();++j)m_original.append(tabId(this,j));}}QTabBar::mousePressEvent(e);}

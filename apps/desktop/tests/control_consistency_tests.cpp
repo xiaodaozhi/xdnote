@@ -363,6 +363,69 @@ private slots:
         QTest::mousePress(tabs,Qt::LeftButton,Qt::NoModifier,start); dragMove(tabs,end); QTest::mouseRelease(tabs,Qt::LeftButton,Qt::NoModifier,end); QTRY_VERIFY(!ghost->isVisible()); QCOMPARE(tabs->tabData(2),id); QCOMPARE(w->panes().size(),3);
         for(int i=0;i<tabs->count();++i) QVERIFY(tabs->tabButton(i,QTabBar::RightSide)->isVisible());
     }
+    void tabSurfacesHaveSquareCornersAndTheSlotSharesTheStripBaseline_data() {
+        QTest::addColumn<QString>("theme");
+        QTest::newRow("light") << QStringLiteral("light");
+        QTest::newRow("dark") << QStringLiteral("dark");
+    }
+    void tabSurfacesHaveSquareCornersAndTheSlotSharesTheStripBaseline() {
+        QFETCH(QString, theme);
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        FileApplication app(nullptr, dir.filePath("settings.json"));
+        auto *workspace = app.workspaceWindow(dir.path());
+        auto *appearance = workspace->windowAppearance();
+        QVERIFY(appearance->setPreferences(theme, "graphite"));
+        for (const auto *name : {"a.md", "b.md", "c.md"}) {
+            const auto path = dir.filePath(name);
+            QVERIFY(fileFixtures::write(path, "# Heading\n"));
+            app.openInWorkspace(path, workspace);
+            QTRY_VERIFY(paneFor(workspace, path));
+        }
+        auto *tabs = workspace->findChild<QTabBar *>("workspaceTabs"); QVERIFY(tabs);
+        auto *ghost = tabs->findChild<QWidget *>("workspaceTabDragSurface"); QVERIFY(ghost);
+        QTRY_COMPARE(tabs->count(), 3);
+        tabs->setCurrentIndex(1);
+        const auto tab = tabs->tabRect(1);
+        const auto pixelAt = [](const QImage &image, qreal x, qreal y) {
+            const auto scale = image.devicePixelRatio();
+            return image.pixelColor(qFloor(x * scale), qFloor(y * scale));
+        };
+        const auto active = tabs->grab().toImage();
+        QCOMPARE(pixelAt(active, tab.left() + 1.5, 1.5), appearance->color("background"));
+        QCOMPARE(pixelAt(active, tab.right() - .5, 1.5), appearance->color("background"));
+        evidence(tabs, theme + "-square-active-tab");
+
+        const auto slotColor = appearance->accentColor("soft");
+        for (const int direction : {-1, 1}) {
+            QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, tab.center());
+            dragMove(tabs, tab.center() + QPoint(direction * (tab.width() / 3), 0));
+            QVERIFY(ghost->isVisible());
+            const auto follower = ghost->grab().toImage();
+            for (const qreal x : {6.5, ghost->width() - 6.5}) {
+                for (const qreal y : {5.5, ghost->height() - 5.5})
+                    QCOMPARE(pixelAt(follower, x, y), appearance->color("surface"));
+            }
+
+            const auto dragged = tabs->grab().toImage();
+            const qreal exposedCorner = direction > 0 ? tab.left() + 3.5 : tab.right() - 2.5;
+            QCOMPARE(pixelAt(dragged, exposedCorner, 1.5), slotColor);
+            QCOMPARE(pixelAt(dragged, exposedCorner, tabs->height() - 1.5), slotColor);
+
+            // Sample a band across the exposed slot so a dash gap cannot hide a second bottom edge.
+            const int xStart = direction > 0 ? tab.left() + 8 : tab.right() - 30;
+            const auto scale = dragged.devicePixelRatio();
+            const int baseline = qFloor((tabs->height() - 1) * scale);
+            for (int x = qCeil(xStart * scale); x < qFloor((xStart + 22) * scale); ++x) {
+                for (int y = qCeil((tabs->height() - 4) * scale); y < baseline; ++y)
+                    QCOMPARE(dragged.pixelColor(x, y), slotColor);
+                QCOMPARE(dragged.pixelColor(x, dragged.height() - 1), appearance->color("border"));
+            }
+            evidence(tabs, theme + (direction < 0 ? "-square-tab-drag-left" : "-square-tab-drag-right"));
+            QTest::keyClick(tabs, Qt::Key_Escape);
+            QTest::mouseRelease(tabs, Qt::LeftButton, Qt::NoModifier, tab.center());
+            QVERIFY(!ghost->isVisible());
+        }
+    }
     void outlineAndFocusKeepDocumentAndViewState() {
         QTemporaryDir dir; const auto path=dir.filePath("doc.md"); const QByteArray source="# First\n\n## Second\n\n# First\n"; QVERIFY(fileFixtures::write(path,source)); FileApplication app(nullptr,dir.filePath("settings.json")); auto*w=app.workspaceWindow(dir.path()); app.openInWorkspace(path,w); QTRY_VERIFY(paneFor(w,path)); auto*p=paneFor(w,path); p->setEditing(true); const auto mode=p->viewMode(); const auto geometry=w->geometry();
         p->findChild<QAction *>("outlineAction")->trigger(); auto *outline=w->findChild<DocumentOutline *>(); QVERIFY(outline); QTRY_VERIFY(outline->isVisible()); auto*list=outline->findChild<QListView *>("outlineHeadings"); QTRY_COMPARE(list->model()->rowCount(),3);
