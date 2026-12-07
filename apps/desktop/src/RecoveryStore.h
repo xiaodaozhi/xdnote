@@ -2,6 +2,7 @@
 #include <QObject>
 #include <QJsonObject>
 #include <QFutureWatcher>
+#include <QSet>
 namespace xdnote {
 // Application-owned state only; never writes a document or deletes a source.
 class RecoveryStore final : public QObject {
@@ -12,6 +13,7 @@ public:
     QJsonObject state() const { return m_state; }
     QString error() const { return m_error; }
     void save(QJsonObject state);
+    bool discardEntries(const QSet<QString> &ids);
     bool flush();
     static bool validate(const QJsonObject &state);
 signals:

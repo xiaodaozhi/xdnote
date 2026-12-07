@@ -57,7 +57,9 @@ private:
     QList<QPair<QPointer<QWidget>, bool>> m_updateEnabled;
     void captureRecovery();
     void restoreSession();
+    void discardPreviousSession();
     void refreshRecoveryActions();
+    void updateRecoveryActions();
     void applyRestoredState(SingleFileWindow *pane,const QJsonObject &entry);
     RecoveryStore *m_recovery = nullptr;
     QTimer m_recoveryTimer;
@@ -67,6 +69,8 @@ private:
     QJsonArray m_lastSession;
     QStringList m_recoveryOrder;
     bool m_restoring = false;
+    bool m_recoveryDismissed = false;
+    bool m_confirmingRecoveryDiscard = false;
     QString m_recoveryError;
     void openDocumentLink(SingleFileWindow *source, const QString &target, quint64 revision);
     struct LinkNavigation {

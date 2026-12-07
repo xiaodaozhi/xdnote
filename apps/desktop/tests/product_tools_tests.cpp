@@ -234,6 +234,120 @@ private slots:
         QFile file(path);QVERIFY(file.open(QIODevice::WriteOnly));file.write("returned");file.close();
         restore->click();QTRY_VERIFY(!bar->isVisible());QVERIFY(!restore->isVisible());
     }
+    void dismissingRecoveryKeepsThePromptForTheNextLaunch() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const auto settings = dir.filePath("settings.json");
+        const auto recoveryPath = settings + ".recovery";
+        const QJsonObject draft{{"id", QUuid::createUuid().toString()}, {"path", QString()}, {"root", QString()},
+                                {"content", QString::fromLatin1(QByteArray("pending draft").toBase64())}};
+        {
+            RecoveryStore recovery(recoveryPath);
+            recovery.save({{"schemaVersion", 1}, {"documents", QJsonArray{}}, {"drafts", QJsonArray{draft}}});
+            QVERIFY(recovery.flush());
+        }
+        {
+            FileApplication app(nullptr, settings);
+            auto *first = app.workspaceWindow();
+            auto *second = app.workspaceWindow(dir.path());
+            auto *dismiss = first->findChild<QPushButton *>("dismissSessionRecovery");
+            auto *bar = first->findChild<QWidget *>("sessionRecoveryBar");
+            auto *secondBar = second->findChild<QWidget *>("sessionRecoveryBar");
+            QVERIFY(dismiss && bar && secondBar);
+            QVERIFY(bar->isVisible()); QVERIFY(secondBar->isVisible());
+            QVERIFY(!dismiss->accessibleName().isEmpty());
+            QTest::keyClick(dismiss, Qt::Key_Return);
+            QVERIFY(!bar->isVisible()); QVERIFY(!secondBar->isVisible());
+            QVERIFY(QDir(dir.path()).mkdir("other"));
+            QVERIFY(!app.workspaceWindow(dir.filePath("other"))->findChild<QWidget *>("sessionRecoveryBar"));
+        }
+        RecoveryStore persisted(recoveryPath);
+        QCOMPARE(persisted.state().value("drafts").toArray(), QJsonArray{draft});
+        FileApplication reopened(nullptr, settings);
+        auto *bar = reopened.workspaceWindow()->findChild<QWidget *>("sessionRecoveryBar");
+        QVERIFY(bar); QVERIFY(bar->isVisible());
+    }
+    void discardingPreviousSessionPreservesCurrentDraftAndOriginalFile() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        QFile previous(dir.filePath("previous.md"));
+        QVERIFY(previous.open(QIODevice::WriteOnly)); QCOMPARE(previous.write("previous on disk"), 16); previous.close();
+        QFile current(dir.filePath("current.md"));
+        QVERIFY(current.open(QIODevice::WriteOnly)); QCOMPARE(current.write("current on disk"), 15); current.close();
+        const auto settings = dir.filePath("settings.json"), recoveryPath = settings + ".recovery";
+        const QJsonObject entry{{"id", QUuid::createUuid().toString()}, {"path", previous.fileName()}, {"root", dir.path()}};
+        auto draft = entry;
+        draft.insert("content", QString::fromLatin1(QByteArray("previous unsaved").toBase64()));
+        {
+            RecoveryStore recovery(recoveryPath);
+            recovery.save({{"schemaVersion", 1}, {"documents", QJsonArray{entry}}, {"drafts", QJsonArray{draft}}});
+            QVERIFY(recovery.flush());
+        }
+        {
+            FileApplication app(nullptr, settings);
+            auto *workspace = app.workspaceWindow(dir.path());
+            app.openInWorkspace(current.fileName(), workspace);
+            QTRY_VERIFY(workspace->activePane() && workspace->activePane()->document());
+            auto *session = workspace->activePane()->document()->session();
+            QCOMPARE(session->replace(0, 15, "current unsaved", session->revision()), EditResult::Applied);
+            auto *recovery = app.findChild<RecoveryStore *>(); QVERIFY(recovery);
+            QTRY_COMPARE(recovery->state().value("drafts").toArray().size(), 2);
+
+            auto *bar = workspace->findChild<QWidget *>("sessionRecoveryBar");
+            auto *discard = workspace->findChild<QPushButton *>("discardLastSession");
+            auto *restore = workspace->findChild<QPushButton *>("restoreLastSession");
+            QVERIFY(bar && discard && restore);
+            discard->click(); QCOMPARE(restore->text(), QStringLiteral("确认放弃"));
+            discard->click(); QCOMPARE(restore->text(), QStringLiteral("恢复会话"));
+            QCOMPARE(recovery->state().value("drafts").toArray().size(), 2);
+            discard->click(); restore->click();
+            QVERIFY(!bar->isVisible());
+            QCOMPARE(session->snapshot().utf8, QByteArray("current unsaved"));
+            RecoveryStore persisted(recoveryPath);
+            const auto drafts = persisted.state().value("drafts").toArray();
+            QCOMPARE(drafts.size(), 1);
+            QCOMPARE(QByteArray::fromBase64(drafts.first().toObject().value("content").toString().toLatin1()), QByteArray("current unsaved"));
+            QCOMPARE(persisted.state().value("documents").toArray().size(), 1);
+            QVERIFY(previous.open(QIODevice::ReadOnly)); QCOMPARE(previous.readAll(), QByteArray("previous on disk")); previous.close();
+            QVERIFY(current.open(QIODevice::ReadOnly)); QCOMPARE(current.readAll(), QByteArray("current on disk")); current.close();
+        }
+        FileApplication reopened(nullptr, settings);
+        auto *message = reopened.workspaceWindow()->findChild<QLabel *>("sessionRecoveryMessage");
+        QVERIFY(message);
+        QCOMPARE(message->text(), QStringLiteral("上次会话有 1 项可恢复"));
+        const auto entries = reopened.findChild<RecoveryStore *>()->state().value("documents").toArray();
+        QCOMPARE(entries.size(), 1);
+        QCOMPARE(entries.first().toObject().value("path").toString(), current.fileName());
+    }
+    void failedSessionDiscardKeepsRecoveryUntilRetrySucceeds() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const auto settings = dir.filePath("settings.json"), recoveryPath = settings + ".recovery";
+        const auto original = dir.filePath("previous-recovery.json");
+        const QJsonObject entry{{"id", QUuid::createUuid().toString()}, {"path", dir.filePath("previous.md")}, {"root", dir.path()}};
+        {
+            RecoveryStore recovery(recoveryPath);
+            recovery.save({{"schemaVersion", 1}, {"documents", QJsonArray{entry}}, {"drafts", QJsonArray{}}});
+            QVERIFY(recovery.flush());
+        }
+        {
+            FileApplication app(nullptr, settings);
+            auto *workspace = app.workspaceWindow();
+            auto *bar = workspace->findChild<QWidget *>("sessionRecoveryBar");
+            auto *discard = workspace->findChild<QPushButton *>("discardLastSession");
+            auto *notice = workspace->findChild<QLabel *>("workspaceNotice");
+            QVERIFY(bar && discard && notice);
+            QVERIFY(QFile::rename(recoveryPath, original));
+            QVERIFY(QDir().mkdir(recoveryPath));
+            discard->click();
+            QVERIFY(bar->isVisible()); QVERIFY(discard->isEnabled());
+            QVERIFY(notice->isVisible());
+            QCOMPARE(app.findChild<RecoveryStore *>()->state().value("documents").toArray(), QJsonArray{entry});
+            QVERIFY(QDir().rmdir(recoveryPath));
+            QVERIFY(QFile::rename(original, recoveryPath));
+            discard->click();
+            QVERIFY(!bar->isVisible()); QVERIFY(!notice->isVisible());
+        }
+        FileApplication reopened(nullptr, settings);
+        QVERIFY(!reopened.workspaceWindow()->findChild<QWidget *>("sessionRecoveryBar"));
+    }
     void recoveryWriteFailureIsObservableAndCanRetry(){
         QTemporaryDir dir;const auto blocker=dir.filePath("blocked"),path=blocker+"/state.json";RecoveryStore store(path);QFile file(blocker);QVERIFY(file.open(QIODevice::WriteOnly));file.write("blocker");file.close();QSignalSpy failed(&store,&RecoveryStore::failed),persisted(&store,&RecoveryStore::persisted);const QJsonObject state{{"schemaVersion",1},{"documents",QJsonArray{}},{"drafts",QJsonArray{}}};store.save(state);QTRY_COMPARE(failed.size(),1);QVERIFY(!store.error().isEmpty());QVERIFY(QFile::remove(blocker));store.save(state);QTRY_COMPARE(persisted.size(),1);QVERIFY(store.error().isEmpty());
     }
