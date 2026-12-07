@@ -259,8 +259,15 @@ void WindowGeometry::fitToScreen() {
     }
     const QSize availableClient(qMax(1,available.width()-frame.left()-frame.right()),qMax(1,available.height()-frame.top()-frame.bottom()));
     const auto effectiveMinimum=m_minimum.boundedTo(availableClient).expandedTo(m_compactMinimum);
-    const auto fit = fitWindowClient(QRect(position, m_placement.normal.size()), available, frame, effectiveMinimum, m_maximum);
+    auto fit = fitWindowClient(QRect(position, m_placement.normal.size()), available, frame, effectiveMinimum, m_maximum);
     if (!fit.client.isValid()) return;
+    if (!m_fittedOnce && !m_window->windowHandle()->isVisible()
+        && m_kind == "main" && QGuiApplication::platformName() == "windows") {
+        const auto clientArea = available.marginsRemoved(frame);
+        const QPoint offset(qMax(0, clientArea.width() - fit.client.width()) / 2,
+                            qMax(0, clientArea.height() - fit.client.height()) / 2);
+        fit.client.moveTopLeft(clientArea.topLeft() + offset);
+    }
     QScopedValueRollback<bool> applying(m_applying, true);
     m_constrained = fit.client.size() != m_placement.normal.size();
     // Only windows with an explicit compact layout may temporarily relax their

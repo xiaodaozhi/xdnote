@@ -270,8 +270,18 @@ private slots:
         QCOMPARE(store.placement("fixture")->normal.size(), QSize(411, 311));
     }
 #ifdef Q_OS_WIN
+    void restoredApplicationWindowStartsAtItsFinalGeometry_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<bool>("hasSavedPlacement");
+        QTest::newRow("standalone-restores-position") << QStringLiteral("standalone") << true;
+        QTest::newRow("settings-restores-position") << QStringLiteral("settings") << true;
+        QTest::newRow("workspace-centers-from-saved-position") << QStringLiteral("main") << true;
+        QTest::newRow("workspace-centers-without-saved-position") << QStringLiteral("main") << false;
+    }
     void restoredApplicationWindowStartsAtItsFinalGeometry() {
         if (QGuiApplication::platformName() != "windows") QSKIP("Requires the native Windows backend");
+        QFETCH(QString, kind);
+        QFETCH(bool, hasSavedPlacement);
         class Probe final : public ApplicationWindow {
         public:
             QList<QRect> visibleBounds;
@@ -290,20 +300,31 @@ private slots:
             }
         } window;
         const auto work = window.screen()->availableGeometry();
-        const QRect saved(work.topLeft() + QPoint(work.width() / 4, work.height() / 4), work.size() / 2);
+        const QRect saved(work.topLeft() + QPoint(work.width() / 3, work.height() / 3), work.size() / 2);
+        const QRect initial(work.topLeft() + QPoint(16, 16), work.size() / 3);
         WindowGeometryStore store;
-        QVERIFY(store.save("fixture", {saved, work, false}));
-        window.setGeometry(QRect(work.topLeft() + QPoint(16, 16), work.size() / 3));
-        WindowGeometry controller(&window, &store, "fixture");
+        if (hasSavedPlacement) QVERIFY(store.save(kind, {saved, work, false}));
+        window.setGeometry(initial);
+        WindowGeometry controller(&window, &store, kind);
 
         window.show();
         QTRY_VERIFY(controller.initialized());
         QTest::qWait(30); // Include the queued screen and native appearance updates.
-        QCOMPARE(window.geometry(), saved);
+        QRect expected = hasSavedPlacement ? saved : initial;
+        if (kind == "main") {
+            const int left = work.x() + (work.width() - expected.width()) / 2;
+            const int top = work.y() + (work.height() - expected.height()) / 2;
+            expected.moveTopLeft({left, top});
+        }
+        QCOMPARE(window.geometry(), expected);
         QCOMPARE(window.visibleBounds.size(), 1);
         RECT bounds{};
         QVERIFY(GetWindowRect(reinterpret_cast<HWND>(window.winId()), &bounds));
         QCOMPARE(window.visibleBounds.first(), QRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top));
+
+        window.move(saved.topLeft());
+        controller.fitToScreen();
+        QCOMPARE(window.geometry().topLeft(), saved.topLeft());
     }
     void nativeMessagesTouchOnlyOwnedOrdinaryWindows() {
         QWidget window; window.setMinimumSize(201, 151); window.setMaximumSize(1001, 701); window.resize(401, 301);
