@@ -138,7 +138,7 @@ private slots:
         QVERIFY(first->dirty()); QVERIFY(first->conflict());
         QVERIFY(disk.open(QIODevice::ReadOnly)); QCOMPARE(disk.readAll(), QByteArray("second"));
     }
-    void bulkCloseKeepsWorkspaceLayout() {
+    void workspaceRecoveryKeepsOpenTabOrderAndClearsAfterClose() {
         QTemporaryDir dir;
         const auto settings = dir.filePath("settings.json");
         const QStringList paths{dir.filePath("a.md"), dir.filePath("b.md"), dir.filePath("c.md")};
@@ -150,12 +150,86 @@ private slots:
                 app.openInWorkspace(path, workspace);
             }
             QTRY_COMPARE(workspace->panes().size(), paths.size());
+            const auto openPaths = [&] {
+                QStringList open;
+                const auto state = app.findChild<RecoveryStore *>()->state();
+                for (const auto &entry : state.value("documents").toArray())
+                    open.append(entry.toObject().value("path").toString());
+                return open;
+            };
+            QTRY_COMPARE(openPaths(), paths);
             workspace->close(); QTRY_VERIFY(!workspace);
         }
         RecoveryStore store(settings + ".recovery");
-        QStringList restored;
-        for (const auto &entry : store.state()["documents"].toArray()) restored.append(entry.toObject()["path"].toString());
-        QCOMPARE(restored, paths);
+        QVERIFY(store.state().value("documents").toArray().isEmpty());
+        FileApplication reopened(nullptr, settings, FileApplication::Presentation::HiddenNative);
+        QVERIFY(!reopened.workspaceWindow()->findChild<QWidget *>("sessionRecoveryBar"));
+    }
+    void closingStandaloneLeavesNoRecoveryPrompt_data() {
+        QTest::addColumn<bool>("quit");
+        QTest::newRow("close-window") << false;
+        QTest::newRow("quit-application") << true;
+    }
+    void closingStandaloneLeavesNoRecoveryPrompt() {
+        QFETCH(bool, quit);
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const auto settings = dir.filePath("settings.json");
+        QFile source(dir.filePath("note.md"));
+        QVERIFY(source.open(QIODevice::WriteOnly)); QCOMPARE(source.write("saved"), 5); source.close();
+        {
+            FileApplication app(nullptr, settings, FileApplication::Presentation::HiddenNative);
+            QPointer<SingleFileWindow> pane = app.emptyWindow();
+            app.open(source.fileName(), pane);
+            QTRY_VERIFY(pane && pane->document());
+            auto *recovery = app.findChild<RecoveryStore *>(); QVERIFY(recovery);
+            QTRY_COMPARE(recovery->state().value("documents").toArray().size(), 1);
+            QVERIFY(recovery->flush());
+            if (quit) app.requestQuit();
+            else QVERIFY(pane->close());
+            QTRY_VERIFY(!pane);
+        }
+        FileApplication reopened(nullptr, settings, FileApplication::Presentation::HiddenNative);
+        QVERIFY(!reopened.workspaceWindow()->findChild<QWidget *>("sessionRecoveryBar"));
+    }
+    void cancellingWorkspaceCloseKeepsOnlyTheRemainingTabInRecovery() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const auto settings = dir.filePath("settings.json");
+        const auto first = dir.filePath("a.md"), second = dir.filePath("b.md");
+        for (const auto &path : {first, second}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write("saved"), 5);
+        }
+        FileApplication app(nullptr, settings);
+        auto *workspace = app.workspaceWindow(dir.path());
+        app.openInWorkspace(first, workspace);
+        QTRY_COMPARE(workspace->panes().size(), 1);
+        app.openInWorkspace(second, workspace);
+        QTRY_COMPARE(workspace->panes().size(), 2);
+        auto *session = workspace->panes().last()->document()->session();
+        QCOMPARE(session->replace(0, 5, "unsaved", session->revision()), EditResult::Applied);
+        auto *recovery = app.findChild<RecoveryStore *>(); QVERIFY(recovery);
+        QTRY_COMPARE(recovery->state().value("documents").toArray().size(), 2);
+        QTRY_COMPARE(recovery->state().value("drafts").toArray().size(), 1);
+
+        QSignalSpy cancelled(workspace, &WorkspaceWindow::closeCancelled);
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, workspace, [] {
+            if (auto *dialog = QApplication::activeModalWidget())
+                if (auto *cancel = dialog->findChild<QPushButton *>("choice0")) cancel->click();
+        });
+        answer.start(10);
+        workspace->close();
+        QTRY_COMPARE(cancelled.size(), 1);
+        answer.stop();
+        QCOMPARE(workspace->panes().size(), 1);
+        QTRY_COMPARE(recovery->state().value("documents").toArray().size(), 1);
+        QVERIFY(recovery->flush());
+        RecoveryStore persisted(settings + ".recovery");
+        const auto state = persisted.state();
+        QCOMPARE(state.value("documents").toArray().first().toObject().value("path").toString(), second);
+        const auto drafts = state.value("drafts").toArray();
+        QCOMPARE(drafts.size(), 1);
+        QCOMPARE(QByteArray::fromBase64(drafts.first().toObject().value("content").toString().toLatin1()), QByteArray("unsaved"));
     }
     void replacementContinuesAfterInsertedText() {
         QTemporaryDir dir;
@@ -259,9 +333,16 @@ private slots:
             QVERIFY(!bar->isVisible()); QVERIFY(!secondBar->isVisible());
             QVERIFY(QDir(dir.path()).mkdir("other"));
             QVERIFY(!app.workspaceWindow(dir.filePath("other"))->findChild<QWidget *>("sessionRecoveryBar"));
+            QFile current(dir.filePath("current.md"));
+            QVERIFY(current.open(QIODevice::WriteOnly)); QCOMPARE(current.write("clean"), 5); current.close();
+            app.openInWorkspace(current.fileName(), second);
+            QTRY_COMPARE(second->panes().size(), 1);
+            QPointer<WorkspaceWindow> closing(second);
+            second->close(); QTRY_VERIFY(!closing);
         }
         RecoveryStore persisted(recoveryPath);
         QCOMPARE(persisted.state().value("drafts").toArray(), QJsonArray{draft});
+        QCOMPARE(persisted.state().value("documents").toArray().size(), 1);
         FileApplication reopened(nullptr, settings);
         auto *bar = reopened.workspaceWindow()->findChild<QWidget *>("sessionRecoveryBar");
         QVERIFY(bar); QVERIFY(bar->isVisible());
@@ -354,10 +435,33 @@ private slots:
     void standaloneReportsCorruptRecoveryWithoutResettingIt(){
         QTemporaryDir dir;const auto settings=dir.filePath("settings.json"),source=dir.filePath("source.md");QFile recovery(settings+".recovery");QVERIFY(recovery.open(QIODevice::WriteOnly));recovery.write("broken");recovery.close();QFile file(source);QVERIFY(file.open(QIODevice::WriteOnly));file.write("source");file.close();{FileApplication app(nullptr,settings);auto *pane=app.emptyWindow();app.open(source,pane);QTRY_VERIFY(pane->document());bool shown=false;for(auto *label:pane->findChildren<QLabel*>())if(label->text().contains(QStringLiteral("恢复记录")))shown=true;QVERIFY(shown);}QVERIFY(recovery.open(QIODevice::ReadOnly));QCOMPARE(recovery.readAll(),QByteArray("broken"));
     }
-    void explicitDiscardRemovesRecoveryDraftButRetainsLastFile(){
+    void closingAChangedTabRemovesRecoveryAfterSaveOrDiscard_data() {
+        QTest::addColumn<bool>("save");
+        QTest::newRow("save") << true;
+        QTest::newRow("discard") << false;
+    }
+    void closingAChangedTabRemovesRecoveryAfterSaveOrDiscard(){
+        QFETCH(bool, save);
         QTemporaryDir dir;const auto original=dir.filePath("original.md"),settings=dir.filePath("settings.json");QFile file(original);QVERIFY(file.open(QIODevice::WriteOnly));file.write("disk");file.close();
-        {FileApplication app(nullptr,settings);auto *workspace=app.workspaceWindow(dir.path());app.openInWorkspace(original,workspace);QTRY_VERIFY(workspace->activePane()&&workspace->activePane()->document());auto *pane=workspace->activePane();auto *session=pane->document()->session();QCOMPARE(session->replace(0,4,"discarded edit",session->revision()),EditResult::Applied);QTimer::singleShot(0,workspace,[]{auto *dialog=QApplication::activeModalWidget();if(dialog)if(auto *discard=dialog->findChild<QPushButton*>("choice2"))discard->click();});pane->close();QTRY_VERIFY(workspace->panes().isEmpty());}
-        RecoveryStore store(settings+".recovery");QVERIFY(store.state()["drafts"].toArray().isEmpty());QCOMPARE(store.state()["documents"].toArray().size(),1);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),QByteArray("disk"));
+        {
+            FileApplication app(nullptr, settings);
+            auto *workspace = app.workspaceWindow(dir.path()); app.openInWorkspace(original, workspace);
+            QTRY_VERIFY(workspace->activePane() && workspace->activePane()->document());
+            auto *pane = workspace->activePane(); auto *session = pane->document()->session();
+            QCOMPARE(session->replace(0, 4, "edited", session->revision()), EditResult::Applied);
+            auto *recovery = app.findChild<RecoveryStore *>(); QVERIFY(recovery);
+            QTRY_COMPARE(recovery->state().value("drafts").toArray().size(), 1);
+            QTimer::singleShot(0, workspace, [save] {
+                if (auto *dialog = QApplication::activeModalWidget())
+                    if (auto *button = dialog->findChild<QPushButton *>(save ? "choice1" : "choice2")) button->click();
+            });
+            pane->close(); QTRY_VERIFY(workspace->panes().isEmpty());
+            QTRY_VERIFY(recovery->state().value("documents").toArray().isEmpty());
+        }
+        RecoveryStore store(settings + ".recovery");
+        QVERIFY(store.state().value("documents").toArray().isEmpty());
+        QVERIFY(store.state().value("drafts").toArray().isEmpty());
+        QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), save ? QByteArray("edited") : QByteArray("disk"));
     }
     void remappedUndoDoesNotKeepTheOldEditorBinding(){
         Appearance a;QVERIFY(a.preferences()->setValues("shortcuts",{{"undoAction","Ctrl+Alt+U"}}));DocumentSession session("before");SourceEditor editor(&session,nullptr,&a);QCOMPARE(session.replace(0,6,"after",session.revision()),EditResult::Applied);QKeyEvent old(QEvent::KeyPress,Qt::Key_Z,Qt::ControlModifier);QApplication::sendEvent(&editor,&old);QCOMPARE(session.snapshot().utf8,QByteArray("after"));QKeyEvent current(QEvent::KeyPress,Qt::Key_U,Qt::ControlModifier|Qt::AltModifier);QApplication::sendEvent(&editor,&current);QCOMPARE(session.snapshot().utf8,QByteArray("before"));
