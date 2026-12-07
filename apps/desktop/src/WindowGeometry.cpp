@@ -200,6 +200,7 @@ void WindowGeometry::watchScreen(QScreen *screen) {
 void WindowGeometry::initialize() {
     if (!m_window || m_initialized || !m_window->windowHandle()) return;
     m_initialized = true;
+    QScopedValueRollback<bool> applying(m_applying, true);
     auto *screen = m_window->screen();
     if (!wayland()) for (auto *candidate : QGuiApplication::screens()) if (candidate->availableGeometry() == m_placement.available) { screen = candidate; break; }
     watchScreen(screen);
@@ -249,7 +250,13 @@ void WindowGeometry::fitToScreen() {
     const auto available = screen->availableGeometry();
     const auto frame = m_window->windowHandle()->frameMargins();
     if (m_fittedOnce && !m_restoreNormal && !m_constrained && !m_explicitSizePending && resemblesWindowTile(m_window->frameGeometry(), available)) return;
-    const auto position = m_restorePosition ? m_placement.normal.topLeft() : m_window->geometry().topLeft();
+    auto position = m_window->geometry().topLeft();
+    if (m_restorePosition) {
+        position = m_placement.normal.topLeft();
+    } else if (!m_fittedOnce && !m_window->windowHandle()->isVisible() && !m_window->testAttribute(Qt::WA_Moved)) {
+        // The platform's initial placement can reach QWidget only after show.
+        position = m_window->windowHandle()->geometry().topLeft();
+    }
     const QSize availableClient(qMax(1,available.width()-frame.left()-frame.right()),qMax(1,available.height()-frame.top()-frame.bottom()));
     const auto effectiveMinimum=m_minimum.boundedTo(availableClient).expandedTo(m_compactMinimum);
     const auto fit = fitWindowClient(QRect(position, m_placement.normal.size()), available, frame, effectiveMinimum, m_maximum);
@@ -260,8 +267,8 @@ void WindowGeometry::fitToScreen() {
     // normal minimum. Keep the original logical preference and restore limits
     // when the work area grows; never infer this capability for other windows.
     m_window->setMinimumSize(m_minimum.boundedTo(fit.client.size()));
-    m_window->resize(fit.client.size());
-    if (!wayland()) m_window->move(fit.client.topLeft() - QPoint(frame.left(), frame.top()));
+    if (wayland()) m_window->resize(fit.client.size());
+    else if (m_window->geometry() != fit.client) m_window->setGeometry(fit.client);
     m_restorePosition = false; m_restoreNormal = false; m_nativeStateTransition = false; m_fittedOnce = true;
     if (m_explicitSizePending) m_placement.maximized = false;
     m_explicitSizePending = false;
@@ -293,8 +300,15 @@ bool WindowGeometry::flush() {
 bool WindowGeometry::eventFilter(QObject *target, QEvent *event) {
     if (!m_window || target != m_window) return false;
 
-    if (event->type() == QEvent::Show && !m_initialized) QTimer::singleShot(0, this, &WindowGeometry::initialize);
-    if (event->type() == QEvent::WinIdChange) QTimer::singleShot(0, this, [this] { bindHandle(); if (m_initialized) scheduleFit(); });
+    if (event->type() == QEvent::Show && !m_initialized) {
+        // A non-spontaneous QWidget Show precedes native visibility. Fit the
+        // Windows placement here so the first visible frame is already final.
+        if (!event->spontaneous() && QGuiApplication::platformName() == "windows") initialize();
+        else QTimer::singleShot(0, this, &WindowGeometry::initialize);
+    }
+    // initialize() binds the first handle. Only later replacements need a refit.
+    if (event->type() == QEvent::WinIdChange && m_initialized)
+        QTimer::singleShot(0, this, [this] { bindHandle(); scheduleFit(); });
     if (event->type() == QEvent::Resize && !m_initialized && !m_hasSaved && !event->spontaneous())
         m_placement.normal.setSize(static_cast<QResizeEvent *>(event)->size());
     if (event->type() == QEvent::ScreenChangeInternal || event->type() == QEvent::DevicePixelRatioChange) scheduleFit();
