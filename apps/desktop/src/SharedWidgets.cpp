@@ -144,8 +144,15 @@ void paintPopupShell(QPainter &painter, const QRectF &surface, const QColor &fil
         if (cost <= cache.maxCost()) { cache.insert(key, new QImage(generated), cost); blurred = cache.object(key); } else blurred = &generated;
     }
     painter.drawImage(extent.topLeft(), *blurred);
-    painter.setBrush(fill); painter.setPen(QPen(border, 1));
-    painter.drawRoundedRect(surface.adjusted(.5, .5, -.5, -.5), radius, radius);
+    const auto outline = surface.adjusted(.5, .5, -.5, -.5);
+    painter.setBrush(fill);
+    if (radius > 0) {
+        painter.setPen(QPen(border, 1));
+        painter.drawRoundedRect(outline, radius, radius);
+    } else {
+        painter.setPen(QPen(border, 1, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+        painter.drawRect(outline);
+    }
 }
 SharedButton::SharedButton(const QString &text, const QString &name, Appearance *appearance, QWidget *parent)
     : QPushButton(text, parent), m_appearance(appearance) {
