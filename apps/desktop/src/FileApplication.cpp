@@ -170,7 +170,7 @@ WorkspaceWindow *FileApplication::createWorkspace() {
 WorkspaceWindow *FileApplication::workspaceWindow(const QString &root) {
     for (auto *workspace : m_workspaces) if ((root.isEmpty() && workspace->rootPath().isEmpty()) || (!root.isEmpty() && !workspace->rootPath().isEmpty() && rootKey(root) == rootKey(workspace->rootPath()))) { activateWorkspace(workspace); return workspace; }
     auto *workspace = createWorkspace(); workspace->setRootPath(root);
-    if (!m_unrestored.isEmpty()) {
+    if (!m_recoveryDismissed && !m_unrestored.isEmpty()) {
         auto *bar = new QWidget(workspace); bar->setObjectName("sessionRecoveryBar");
         bar->setFixedHeight(visualTokens().value("controls").toObject().value("height").toInt() + 8);
         auto *row = new QHBoxLayout(bar); row->setContentsMargins(16, 4, 16, 4); row->setSpacing(8);
@@ -179,6 +179,12 @@ WorkspaceWindow *FileApplication::workspaceWindow(const QString &root) {
         message->setObjectName("sessionRecoveryMessage"); message->setProperty("secondary", true); message->setMinimumWidth(0); row->addWidget(message, 1);
         auto *restore = new SharedButton(QStringLiteral("恢复会话"), "restoreLastSession", &m_appearance, bar);
         restore->setProperty("primary", true); row->addWidget(restore);
+        auto *discard = new SharedButton(QStringLiteral("放弃"), "discardLastSession", &m_appearance, bar);
+        discard->setToolTip(QStringLiteral("放弃上次会话的恢复记录")); row->addWidget(discard);
+        auto *dismiss = new SharedButton({}, "dismissSessionRecovery", &m_appearance, bar);
+        dismiss->setSymbol("close"); dismiss->setFixedWidth(32);
+        dismiss->setAccessibleName(QStringLiteral("关闭恢复提示，下次启动时再显示"));
+        dismiss->setToolTip(QStringLiteral("关闭提示，下次启动时再显示")); row->addWidget(dismiss);
         const auto applyAppearance = [this, bar, icon] {
             const auto borderWidth = visualTokens().value("controls").toObject().value("borderWidth").toInt();
             bar->setStyleSheet(QStringLiteral("QWidget#sessionRecoveryBar{background:%1;border-bottom:%2px solid %3}")
@@ -187,7 +193,29 @@ WorkspaceWindow *FileApplication::workspaceWindow(const QString &root) {
         };
         connect(&m_appearance, &Appearance::changed, bar, applyAppearance); applyAppearance();
         qobject_cast<QVBoxLayout *>(workspace->layout())->insertWidget(1, bar);
-        connect(restore, &QPushButton::clicked, this, [this, restore] { restore->setEnabled(false); restoreSession(); });
+        connect(restore, &QPushButton::clicked, this, [this] {
+            if (m_confirmingRecoveryDiscard) discardPreviousSession();
+            else restoreSession();
+        });
+        connect(discard, &QPushButton::clicked, this, [this] {
+            if (m_restoring || m_unrestored.isEmpty()) return;
+            if (m_confirmingRecoveryDiscard) {
+                m_confirmingRecoveryDiscard = false;
+            } else if (std::any_of(m_unrestored.cbegin(), m_unrestored.cend(), [](const auto &item) { return item.contains("content"); })) {
+                m_confirmingRecoveryDiscard = true;
+            } else {
+                discardPreviousSession();
+                return;
+            }
+            updateRecoveryActions();
+        });
+        connect(dismiss, &QPushButton::clicked, this, [this] {
+            if (m_restoring) return;
+            m_recoveryDismissed = true;
+            m_confirmingRecoveryDiscard = false;
+            updateRecoveryActions();
+        });
+        if (m_restoring || m_confirmingRecoveryDiscard) updateRecoveryActions();
     }
     if(!m_recovery->error().isEmpty())workspace->showNotice(m_recovery->error());workspace->show(); return workspace;
 }
@@ -479,27 +507,59 @@ void FileApplication::applyRestoredState(SingleFileWindow *pane,const QJsonObjec
     if(entry.contains("content"))pane->reportHostMessage(QStringLiteral("已恢复未保存内容的副本；原文件保持不变，请另存为。原位置：")+entry["path"].toString());
 }
 void FileApplication::restoreSession(){
-    if(m_restoring)return;m_restoring=true;const auto entries=m_unrestored;
+    if (m_restoring || m_recoveryDismissed || m_unrestored.isEmpty()) return;
+    m_restoring = true;
+    updateRecoveryActions();
+    const auto entries = m_unrestored;
     for(const auto &id:m_recoveryOrder){if(!entries.contains(id))continue;const auto entry=entries.value(id);auto *workspace=entry["root"].toString().isEmpty()?nullptr:workspaceWindow(entry["root"].toString());auto *pane=createWindow();const auto intent=QUuid::createUuid();m_requests[intent]=pane;m_restoreRequests[intent]=entry;pane->setLoading(entry["path"].toString(),intent);if(workspace&&!entry.contains("content")&&workspace->tree()->containsPath(entry["path"].toString()))trackWorkspaceRequest(intent,pane,workspace);else pane->show();
         if(entry.contains("content"))m_manager.createDraft(QByteArray::fromBase64(entry["content"].toString().toLatin1()),intent,entry["bom"].toBool());else if(!entry["path"].toString().isEmpty())m_manager.open(entry["path"].toString(),intent,m_workspaceRequests.contains(intent)?workspace->scope():pane->paneId());else{m_requests.remove(intent);m_restoreRequests.remove(intent);pane->finishOpen();pane->close();}
     }
     refreshRecoveryActions();
 }
+void FileApplication::discardPreviousSession() {
+    if (m_restoring || m_recoveryDismissed || m_unrestored.isEmpty()) return;
+    const QSet<QString> ids(m_unrestored.keyBegin(), m_unrestored.keyEnd());
+    if (!m_recovery->discardEntries(ids)) return;
+    m_lastSession = m_recovery->state().value("documents").toArray();
+    m_unrestored.clear();
+    m_recoveryOrder.clear();
+    m_confirmingRecoveryDiscard = false;
+    updateRecoveryActions();
+}
 void FileApplication::refreshRecoveryActions(){
     QTimer::singleShot(0, this, [this] {
         if (m_destroying) return;
         m_restoring = !m_restoreRequests.isEmpty();
-        for (auto *workspace : m_workspaces) {
-            auto *bar = workspace->findChild<QWidget *>("sessionRecoveryBar");
-            if (!bar) continue;
-            auto *button = bar->findChild<SharedButton *>("restoreLastSession");
-            auto *message = bar->findChild<QLabel *>("sessionRecoveryMessage");
-            button->setEnabled(!m_restoring && !m_unrestored.isEmpty());
-            button->setText(m_restoring ? QStringLiteral("恢复中…") : QStringLiteral("恢复会话"));
-            message->setText(m_restoring ? QStringLiteral("正在恢复上次会话…") : QStringLiteral("上次会话有 %1 项可恢复").arg(m_unrestored.size()));
-            bar->setVisible(m_restoring || !m_unrestored.isEmpty());
-        }
+        updateRecoveryActions();
     });
+}
+void FileApplication::updateRecoveryActions() {
+    const bool show = !m_recoveryDismissed && (m_restoring || !m_unrestored.isEmpty());
+    for (auto *workspace : m_workspaces) {
+        auto *bar = workspace->findChild<QWidget *>("sessionRecoveryBar");
+        if (!bar) continue;
+        bar->setVisible(show);
+        if (!show) continue;
+
+        auto *restore = bar->findChild<SharedButton *>("restoreLastSession");
+        auto *discard = bar->findChild<SharedButton *>("discardLastSession");
+        auto *dismiss = bar->findChild<SharedButton *>("dismissSessionRecovery");
+        auto *message = bar->findChild<QLabel *>("sessionRecoveryMessage");
+        restore->setEnabled(!m_restoring);
+        discard->setEnabled(!m_restoring);
+        dismiss->setEnabled(!m_restoring);
+        restore->setProperty("danger", m_confirmingRecoveryDiscard);
+        discard->setToolTip(m_confirmingRecoveryDiscard ? QString() : QStringLiteral("放弃上次会话的恢复记录"));
+        if (m_confirmingRecoveryDiscard) {
+            restore->setText(QStringLiteral("确认放弃"));
+            discard->setText(QStringLiteral("取消"));
+            message->setText(QStringLiteral("放弃后，上次会话中未保存的草稿将无法恢复"));
+        } else {
+            restore->setText(m_restoring ? QStringLiteral("恢复中…") : QStringLiteral("恢复会话"));
+            discard->setText(QStringLiteral("放弃"));
+            message->setText(m_restoring ? QStringLiteral("正在恢复上次会话…") : QStringLiteral("上次会话有 %1 项可恢复").arg(m_unrestored.size()));
+        }
+    }
 }
 
 }
