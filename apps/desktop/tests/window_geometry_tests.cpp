@@ -270,6 +270,41 @@ private slots:
         QCOMPARE(store.placement("fixture")->normal.size(), QSize(411, 311));
     }
 #ifdef Q_OS_WIN
+    void restoredApplicationWindowStartsAtItsFinalGeometry() {
+        if (QGuiApplication::platformName() != "windows") QSKIP("Requires the native Windows backend");
+        class Probe final : public ApplicationWindow {
+        public:
+            QList<QRect> visibleBounds;
+        protected:
+            bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override {
+                const auto *msg = static_cast<MSG *>(message);
+                if (msg->message == WM_WINDOWPOSCHANGED) {
+                    const auto *position = reinterpret_cast<const WINDOWPOS *>(msg->lParam);
+                    RECT bounds{};
+                    if (((position->flags & SWP_SHOWWINDOW) || IsWindowVisible(msg->hwnd)) && GetWindowRect(msg->hwnd, &bounds)) {
+                        const QRect current(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+                        if (visibleBounds.isEmpty() || visibleBounds.last() != current) visibleBounds.append(current);
+                    }
+                }
+                return ApplicationWindow::nativeEvent(type, message, result);
+            }
+        } window;
+        const auto work = window.screen()->availableGeometry();
+        const QRect saved(work.topLeft() + QPoint(work.width() / 4, work.height() / 4), work.size() / 2);
+        WindowGeometryStore store;
+        QVERIFY(store.save("fixture", {saved, work, false}));
+        window.setGeometry(QRect(work.topLeft() + QPoint(16, 16), work.size() / 3));
+        WindowGeometry controller(&window, &store, "fixture");
+
+        window.show();
+        QTRY_VERIFY(controller.initialized());
+        QTest::qWait(30); // Include the queued screen and native appearance updates.
+        QCOMPARE(window.geometry(), saved);
+        QCOMPARE(window.visibleBounds.size(), 1);
+        RECT bounds{};
+        QVERIFY(GetWindowRect(reinterpret_cast<HWND>(window.winId()), &bounds));
+        QCOMPARE(window.visibleBounds.first(), QRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top));
+    }
     void nativeMessagesTouchOnlyOwnedOrdinaryWindows() {
         QWidget window; window.setMinimumSize(201, 151); window.setMaximumSize(1001, 701); window.resize(401, 301);
         WindowGeometry controller(&window); window.show(); QTest::qWait(30);
