@@ -143,7 +143,7 @@ private slots:
         };
         QTRY_VERIFY_WITH_TIMEOUT(std::abs(readerFraction() - .413) < .015, 10000);
         QVERIFY(waitForMapping(pane));
-        const auto readerPosition = view->verticalScrollBar()->value(); editor->send(SCI_SETWRAPMODE, SC_WRAP_NONE); QVERIFY(waitForMapping(pane)); QCOMPARE(view->verticalScrollBar()->value(), readerPosition); editor->send(SCI_SETWRAPMODE, SC_WRAP_WORD); QVERIFY(waitForMapping(pane)); QCOMPARE(view->verticalScrollBar()->value(), readerPosition);
+        const auto readerPosition = view->verticalScrollBar()->value(); editor->send(SCI_SETWRAPMODE, SC_WRAP_NONE); QVERIFY(waitForMapping(pane)); QCOMPARE(view->verticalScrollBar()->value(), readerPosition); editor->send(SCI_SETWRAPMODE, SC_WRAP_CHAR); QVERIFY(waitForMapping(pane)); QCOMPARE(view->verticalScrollBar()->value(), readerPosition);
         const auto sourceFraction = [&] { return double(editor->send(SCI_GETFIRSTVISIBLELINE) - visualLine(editor, byte)) / qMax(sptr_t(1), editor->send(SCI_WRAPCOUNT, uptr_t(line))); };
         QTRY_VERIFY_WITH_TIMEOUT(std::abs(sourceFraction() - .413) < .05, 3000);
         const auto b = byteAt(f.source, QStringLiteral("## 锚点 B")); sourceScroll(editor, visualLine(editor, b)); QVERIFY(waitForMapping(pane)); pane->setContentZoom(125); QVERIFY(waitForMapping(pane));

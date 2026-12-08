@@ -180,7 +180,7 @@ SourceEditor::SourceEditor(DocumentSession *session, QWidget *parent, Appearance
     setAccessibleName(QStringLiteral("Markdown 源文"));
     setFrameShape(QFrame::NoFrame);
     send(SCI_SETCODEPAGE, SC_CP_UTF8);
-    send(SCI_SETWRAPMODE, SC_WRAP_WORD);
+    send(SCI_SETWRAPMODE, SC_WRAP_CHAR);
     send(SCI_SETMARGINWIDTHN, 1, 0);
     // The parent window handles file drops through the session command
     // gateway. Scintilla's own popup remains disabled.
@@ -270,7 +270,7 @@ void SourceEditor::applyPreferences() {
     setFont(font);
     const auto family = font.family().toUtf8();
     for (const auto style : {STYLE_DEFAULT, STYLE_LINENUMBER, 0, 1, 2, 3, 4, 5, 6, 7}) send(SCI_STYLESETFONT, uptr_t(style), reinterpret_cast<sptr_t>(family.constData()));
-    send(SCI_SETWRAPMODE, values["wordWrap"].toBool() ? SC_WRAP_WORD : SC_WRAP_NONE);
+    send(SCI_SETWRAPMODE, values["wordWrap"].toBool() ? SC_WRAP_CHAR : SC_WRAP_NONE);
     send(SCI_SETMARGINWIDTHN, 0, values["lineNumbers"].toBool() ? visualTokens()["controls"].toObject()["lineNumberWidth"].toInt() : 0);
     send(SCI_SETTABWIDTH, values["indentWidth"].toInt()); send(SCI_SETINDENT, values["indentWidth"].toInt());
     send(SCI_SETUSETABS, !values["useSpaces"].toBool()); setTextZoom(m_textZoom);
