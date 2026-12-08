@@ -391,12 +391,34 @@ private slots:
             return image.pixelColor(qFloor(x * scale), qFloor(y * scale));
         };
         const auto active = tabs->grab().toImage();
-        QCOMPARE(pixelAt(active, tab.left() + 1.5, 1.5), appearance->color("background"));
-        QCOMPARE(pixelAt(active, tab.right() - .5, 1.5), appearance->color("background"));
+        const auto activeScale = active.devicePixelRatio();
+        const int firstInteriorRow = qCeil(activeScale);
+        QCOMPARE(active.pixelColor(qCeil((tab.left() + 1) * activeScale), firstInteriorRow), appearance->color("background"));
+        QCOMPARE(active.pixelColor(qFloor(tab.right() * activeScale) - 1, firstInteriorRow), appearance->color("background"));
         evidence(tabs, theme + "-square-active-tab");
 
         const auto slotColor = appearance->accentColor("soft");
         const auto borderColor = appearance->color("border");
+        const auto expectEvenBorder = [borderColor](const QImage &image, const QRect &follower) {
+            const auto scale = image.devicePixelRatio();
+            const int logicalWidth = visualTokens().value("controls").toObject().value("borderWidth").toInt();
+            const int expected = qMax(1, qRound(logicalWidth * scale));
+            const int reach = qCeil(2 * scale);
+            const auto thicknessAt = [&](qreal x, qreal y, const QPoint &axis) {
+                const QPoint pixel(qFloor(x * scale), qFloor(y * scale));
+                int width = 0;
+                for (int offset = -reach; offset <= reach; ++offset) {
+                    if (image.pixelColor(pixel + offset * axis) == borderColor) ++width;
+                }
+                return width;
+            };
+            const qreal x = follower.x() + follower.width() / 2.0;
+            const qreal y = follower.y() + follower.height() - 9.0;
+            QCOMPARE(thicknessAt(x, follower.top() + 4.5, {0, 1}), expected);
+            QCOMPARE(thicknessAt(x, follower.bottom() - 3.5, {0, 1}), expected);
+            QCOMPARE(thicknessAt(follower.left() + 4.5, y, {1, 0}), expected);
+            QCOMPARE(thicknessAt(follower.right() - 3.5, y, {1, 0}), expected);
+        };
         for (const int direction : {-1, 1}) {
             QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, tab.center());
             dragMove(tabs, tab.center() + QPoint(direction * (tab.width() / 3), 0));
@@ -412,6 +434,7 @@ private slots:
             }
 
             const auto dragged = tabs->grab().toImage();
+            expectEvenBorder(dragged, ghost->geometry());
             const qreal overlapX = tab.center().x() + .5;
             const qreal outsideSide = direction > 0 ? ghost->x() + 2.5 : ghost->geometry().right() - 1.5;
             QCOMPARE(pixelAt(dragged, overlapX, 2.5), slotColor);
@@ -419,12 +442,12 @@ private slots:
             QCOMPARE(pixelAt(dragged, outsideSide, tab.center().y() + .5), slotColor);
             const qreal exposedCorner = direction > 0 ? tab.left() + 3.5 : tab.right() - 2.5;
             QCOMPARE(pixelAt(dragged, exposedCorner, 1.5), slotColor);
-            QCOMPARE(pixelAt(dragged, exposedCorner, tabs->height() - 1.5), slotColor);
 
             // The exposed slot is a uniform fill from its top edge to the strip baseline.
             const int xStart = direction > 0 ? tab.left() + 8 : tab.right() - 30;
             const auto scale = dragged.devicePixelRatio();
             const int baseline = qFloor((tabs->height() - 1) * scale);
+            QCOMPARE(dragged.pixelColor(qFloor(exposedCorner * scale), baseline - 1), slotColor);
             for (int x = qCeil(xStart * scale); x < qFloor((xStart + 22) * scale); ++x) {
                 for (int y = 0; y < baseline; ++y)
                     QCOMPARE(dragged.pixelColor(x, y), slotColor);
@@ -434,6 +457,10 @@ private slots:
             for (int y = 0; y < baseline; ++y)
                 QCOMPARE(dragged.pixelColor(side, y), slotColor);
             evidence(tabs, theme + (direction < 0 ? "-square-tab-drag-left" : "-square-tab-drag-right"));
+            for (int offset = 1; offset < 4; ++offset) {
+                dragMove(tabs, tab.center() + QPoint(direction * (tab.width() / 3 + offset), 0));
+                expectEvenBorder(tabs->grab().toImage(), ghost->geometry());
+            }
             QTest::keyClick(tabs, Qt::Key_Escape);
             QTest::mouseRelease(tabs, Qt::LeftButton, Qt::NoModifier, tab.center());
             QVERIFY(!ghost->isVisible());

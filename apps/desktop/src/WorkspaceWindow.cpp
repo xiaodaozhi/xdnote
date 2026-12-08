@@ -115,10 +115,16 @@ protected:
             const int border = visualTokens().value("controls").toObject().value("borderWidth").toInt();
             if (raised) {
                 const auto surface = rect.adjusted(0, 4, 0, -4);
+                // Snap the outer edge and inset by one shared width in device pixels.
+                const auto toDevice = painter.deviceTransform();
+                const auto outline = toDevice.mapRect(QRectF(surface)).toRect();
+                const int pixels = qMax(1, qRound(border * toDevice.m11()));
+                const auto inside = outline.adjusted(pixels, pixels, -pixels, -pixels);
+                const auto toLogical = toDevice.inverted();
                 painter.save();
                 painter.setRenderHint(QPainter::Antialiasing, false);
-                painter.fillRect(surface, m_appearance->color("border"));
-                painter.fillRect(surface.adjusted(border, border, -border, -border), m_appearance->color("surface"));
+                painter.fillRect(toLogical.mapRect(QRectF(outline)), m_appearance->color("border"));
+                painter.fillRect(toLogical.mapRect(QRectF(inside)), m_appearance->color("surface"));
                 painter.restore();
             } else if (active || i == m_hover) {
                 const auto surface = rect.adjusted(0, tabToken("topInset"), 0, 0);
