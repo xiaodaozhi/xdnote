@@ -37,6 +37,7 @@
 #include <QMouseEvent>
 #include <QProxyStyle>
 #include <QStyleOptionTab>
+#include <QStyleOptionToolButton>
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QToolButton>
@@ -85,6 +86,8 @@ public:
         auto *placement = new WorkspaceTabStyle; placement->setParent(this); setStyle(placement);
         setFont(parent->font()); setAttribute(Qt::WA_MacShowFocusRect, false); setMouseTracking(true);
         setObjectName("workspaceTabs"); setAccessibleName(QStringLiteral("文档标签")); setExpanding(false); setMovable(false); setUsesScrollButtons(true); setElideMode(Qt::ElideMiddle); setDrawBase(false); setFixedHeight(mainTokens().value("titlebarHeight").toInt()); setFocusPolicy(Qt::StrongFocus);
+        for (auto *button : findChildren<QToolButton *>(Qt::FindDirectChildrenOnly))
+            button->installEventFilter(this);
         auto refresh = [this] { auto palette = this->palette(); palette.setColor(QPalette::ButtonText, m_appearance->color("text")); palette.setColor(QPalette::WindowText, m_appearance->color("text")); setPalette(palette); setStyleSheet(QStringLiteral("QTabBar#workspaceTabs QToolButton{background:%1;color:%2;border:0;border-bottom:1px solid %4} QTabBar#workspaceTabs QToolButton:hover{background:%3}").arg(m_appearance->color("sidebar").name(), m_appearance->color("text").name(), m_appearance->color("controlHover").name(), m_appearance->color("border").name())); update(); }; connect(appearance, &Appearance::changed, this, refresh); refresh(); connect(InputModality::forApplication(), &InputModality::changed, this, qOverload<>(&QWidget::update));
         m_ghost=new TabDragSurface(this);m_ghost->setObjectName("workspaceTabDragSurface");m_ghost->draw=[this](QPainter&p){const int i=dragIndex();if(i<0)return;paintTab(p,i,QRect(4,0,m_ghost->width()-8,height()),true);};m_animation.setInterval(16);connect(&m_animation,&QTimer::timeout,this,[this]{animate();});
     }
@@ -92,6 +95,28 @@ public:
     std::function<void()> layoutChanged;
     int preferredWidth() const { int width = 0; for (int i = 0; i < count(); ++i) width += tabSizeHint(i).width(); return width; }
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event->type() == QEvent::Paint) {
+            auto *button = qobject_cast<QToolButton *>(watched);
+            if (button && (button->arrowType() == Qt::LeftArrow || button->arrowType() == Qt::RightArrow)) {
+                // Keep Qt's arrow type for scrolling and use an icon in the paint option only.
+                QStyleOptionToolButton option;
+                option.initFrom(button);
+                option.subControls = QStyle::SC_ToolButton;
+                option.state.setFlag(QStyle::State_Sunken, button->isDown());
+                option.state.setFlag(QStyle::State_Raised, !button->isDown());
+                option.icon = themedIcon(button->arrowType() == Qt::LeftArrow ? "chevron-left" : "chevron-right",
+                                         m_appearance->color("text"));
+                const int iconSize = visualTokens().value("controls").toObject().value("iconSize").toInt();
+                option.iconSize = QSize(iconSize, iconSize);
+                option.toolButtonStyle = Qt::ToolButtonIconOnly;
+                QPainter painter(button);
+                button->style()->drawComplexControl(QStyle::CC_ToolButton, &option, &painter, button);
+                return true;
+            }
+        }
+        return QTabBar::eventFilter(watched, event);
+    }
     QSize tabSizeHint(int index) const override { return {qBound(tabToken("minWidth"), fontMetrics().horizontalAdvance(tabData(index).toMap().value("title").toString()) + 2 * tabToken("padding") + 16 + tabToken("closeHit"), tabToken("maxWidth")), height()}; }
     QSize minimumTabSizeHint(int) const override { return {tabToken("minWidth"), height()}; }
     void paintEvent(QPaintEvent *) override {

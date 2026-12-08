@@ -43,6 +43,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTabBar>
+#include <QToolButton>
 #include <QStackedWidget>
 #include <QInputMethodEvent>
 #include <QDialog>
@@ -1386,6 +1387,24 @@ private slots:
         auto *tabs = workspace->findChild<QTabBar *>("workspaceTabs"); QTRY_COMPARE(tabs->count(), 12); QVERIFY(tabs->usesScrollButtons());
         auto *addTab = workspace->findChild<SharedButton *>("workspaceAddTab"); QVERIFY(addTab->isVisible()); QTRY_VERIFY(tabs->width() >= workspace->findChild<QWidget *>("workspaceTabStrip")->width() - addTab->width() - 12); QVERIFY(addTab->mapTo(workspace, addTab->rect().bottomRight()).x() < workspace->width()); QVERIFY(tabs->geometry().right() < addTab->geometry().left());
         if (auto *caption = workspace->findChild<SharedButton *>("captionMinimize")) QVERIFY(addTab->mapTo(workspace, addTab->rect().bottomRight()).x() < caption->mapTo(workspace, QPoint()).x()); capture(workspace, theme + "-tabs-overflow");
+        QToolButton *left = nullptr;
+        QToolButton *right = nullptr;
+        for (auto *button : tabs->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly)) {
+            if (button->arrowType() == Qt::LeftArrow) left = button;
+            if (button->arrowType() == Qt::RightArrow) right = button;
+        }
+        QVERIFY(left && right);
+        QVERIFY(left->isVisible() && right->isVisible());
+        const int activeIndex = tabs->currentIndex();
+        tabs->setCurrentIndex(0);
+        QTRY_VERIFY(!left->isEnabled() && right->isEnabled());
+        capture(tabs, theme + "-tabs-overflow-start");
+        const QRect firstTab = tabs->tabRect(0);
+        QTest::mouseClick(right, Qt::LeftButton);
+        QTRY_VERIFY(tabs->tabRect(0).left() < firstTab.left() && left->isEnabled());
+        QTest::mouseClick(left, Qt::LeftButton);
+        QTRY_COMPARE(tabs->tabRect(0), firstTab);
+        tabs->setCurrentIndex(activeIndex);
         auto *pane = workspace->activePane(); QVERIFY(pane); QPointer<SingleFileWindow> guard = pane; QTest::keyClick(tabs, Qt::Key_Delete); QTRY_VERIFY(guard.isNull()); QCOMPARE(tabs->count(), 11);
         const auto path = dir.filePath("valid.md"); QVERIFY(fileFixtures::write(path, "valid")); desktop.openInWorkspace(path, workspace); pane = waitPane(workspace, path); QVERIFY(pane);
         workspace->windowGeometry()->rememberUserGeometry(QRect(workspace->geometry().topLeft(), QSize(960, 640))); workspace->windowGeometry()->fitToScreen(); QTRY_COMPARE(workspace->size(), QSize(960, 640)); auto *sidebar = workspace->findChild<QWidget *>("workspaceSidebar"); QTRY_VERIFY(!sidebar->isVisible());
