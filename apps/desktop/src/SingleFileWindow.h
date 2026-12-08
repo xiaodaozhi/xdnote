@@ -12,7 +12,6 @@ class QPushButton;
 class QCloseEvent;
 class QDialog;
 class QSplitter;
-class QHBoxLayout;
 namespace xdnote {
 class SourceEditor;
 class MarkdownPreview;
@@ -152,7 +151,6 @@ private:
     QSplitter *m_splitter = nullptr;
     QWidget *m_documentSurface = nullptr;
     QWidget *m_previewPane = nullptr, *m_previewHeading = nullptr, *m_footer = nullptr;
-    QHBoxLayout *m_modeLayout;
     QPushButton *m_read;
     QPushButton *m_edit;
     QPushButton *m_split;

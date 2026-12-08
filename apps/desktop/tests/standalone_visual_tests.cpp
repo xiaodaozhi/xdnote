@@ -23,6 +23,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QSplitter>
 #include <QStyleHints>
 #include <QTemporaryDir>
 #include <QTest>
@@ -193,7 +194,7 @@ private slots:
         capture(window, "editing-" + theme + '-' + accent);
         window->resize(560, 480); QTest::qWait(30);
         QCOMPARE(window->size(), QSize(560, 480));
-        for (const auto &name : {"readMode", "editMode", "saveButton", "moreActions", "contentZoom", "fileLocation"}) QVERIFY2(contained(window, window->findChild<QWidget *>(name)), name);
+        for (const auto &name : {"readMode", "editMode", "splitMode", "saveButton", "moreActions", "contentZoom", "fileLocation"}) QVERIFY2(contained(window, window->findChild<QWidget *>(name)), name);
         QCOMPARE(window->findChild<SharedButton *>("saveButton")->font().pixelSize(), 14);
         auto *scrollbar = window->editor()->verticalScrollBar(); QTRY_VERIFY(scrollbar->isVisible()); QCOMPARE(scrollbar->width(), 12);
         QCOMPARE(scrollbar->grab().toImage().pixelColor(0, 3).rgb(), appearance.color("background").rgb());
@@ -261,6 +262,9 @@ private slots:
         Window owned{new SingleFileWindow(&manager, &appearance)}; owned.value->setDocument(document); owned.value->show(); QTRY_VERIFY_WITH_TIMEOUT(painted(owned.value->preview(), &appearance), 20000);
         QVERIFY(!owned.value->findChild<SharedButton *>("editMode")->isEnabled()); QVERIFY(owned.value->findChild<QAction *>("saveAsAction")->isEnabled());
         QVERIFY(owned.value->findChild<QLabel *>("documentNotice")->text().contains(QStringLiteral("只读"))); QCOMPARE(owned.value->findChild<ElidedLabel *>("documentStatus")->fullText(), QStringLiteral("只读")); capture(owned.value, "read-only-" + theme);
+        owned.value->findChild<SharedButton *>("splitMode")->click();
+        QCOMPARE(owned.value->viewMode(), SingleFileWindow::ViewMode::Split);
+        QVERIFY(owned.value->editor()->send(SCI_GETREADONLY));
         emit owned.value->preview()->previewError(QStringLiteral("预览进程已停止"));
         QVERIFY(owned.value->findChild<QWidget *>("previewFailure")->isVisible());
         QVERIFY(owned.value->findChild<SharedButton *>("retryPreview")->isVisible());
@@ -306,6 +310,26 @@ private slots:
         auto *label = window->findChild<ElidedLabel *>("documentPath"); QCOMPARE(label->fullText(), folder); QCOMPARE(label->accessibleName(), folder); QTRY_VERIFY(label->text().contains(QChar(0x2026)));
         QSignalSpy copied(window, &SingleFileWindow::copyPathRequested); window->findChild<QAction *>("copyPath")->trigger(); QCOMPARE(copied.count(), 1); QCOMPARE(copied.first().first().toString(), path);
         auto *readMode = window->findChild<SharedButton *>("readMode"), *editMode = window->findChild<SharedButton *>("editMode"); readMode->setFocus(Qt::OtherFocusReason); QTest::keyClick(readMode, Qt::Key_Right); QVERIFY(window->editing()); QVERIFY(editMode->isChecked()); QVERIFY(!editMode->keyboardOutline());
+        auto *splitMode = window->findChild<SharedButton *>("splitMode");
+        QTest::mouseClick(splitMode, Qt::LeftButton);
+        QCOMPARE(window->viewMode(), SingleFileWindow::ViewMode::Split);
+        auto *splitter = window->findChild<QSplitter *>("documentSplit");
+        QTRY_VERIFY(splitter->handle(1)->isVisible());
+        QCOMPARE(window->size(), QSize(560, 480));
+        QVERIFY(contained(window, window->editor()));
+        QVERIFY(contained(window, window->preview()));
+        QVERIFY(window->preview()->isVisible());
+        QVERIFY(window->editor()->width() > 100 && window->preview()->width() > 100);
+        for (const auto *name : {"saveButton", "exportDocument", "format5"}) {
+            auto *control = window->findChild<QWidget *>(name);
+            QVERIFY2(contained(window, control) && control->width() >= control->sizeHint().width(), name);
+        }
+        auto *caption = window->findChild<QWidget *>("formatLabel");
+        auto *formatDivider = window->findChild<QWidget *>("formatDivider");
+        QCOMPARE(caption->isVisible(), formatDivider->isVisible());
+        QVERIFY(!caption->isVisible() || caption->width() >= caption->sizeHint().width());
+        QTRY_VERIFY(painted(window->preview(), window->appearance()));
+        capture(window, "standalone-split-minimum");
         QTest::mouseClick(readMode, Qt::LeftButton); QVERIFY(!window->editing());
         window->findChild<SharedButton *>("fileLocation")->setFocus(Qt::OtherFocusReason); QTest::keyClick(window->findChild<SharedButton *>("fileLocation"), Qt::Key_Tab);
         QTRY_VERIFY(readMode->hasFocus()); QVERIFY(readMode->keyboardOutline());

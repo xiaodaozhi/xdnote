@@ -113,7 +113,7 @@ bool Preferences::valid(const QString &section, const QString &key, const QJsonV
     }
     if (section == "desktop") {
         if (key == "externalOpenTarget") return value.isString() && QStringList{"standalone", "workspace-tab"}.contains(value.toString());
-        if (key == "standaloneDefaultMode") return value.isString() && QStringList{"reading", "source"}.contains(value.toString());
+        if (key == "standaloneDefaultMode") return value.isString() && QStringList{"reading", "source", "split"}.contains(value.toString());
     }
     if (section == "editor" || section == "reader") {
         if (key == "fontFamily") { const auto name = value.toString(); return value.isString() && name.size() <= 128 && !name.contains(QChar::Null) && !name.contains('\n') && !name.contains('\r'); }

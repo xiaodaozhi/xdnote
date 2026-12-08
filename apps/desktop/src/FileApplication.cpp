@@ -505,7 +505,10 @@ void FileApplication::captureRecovery(){
     m_recovery->save({{"schemaVersion", 1}, {"documents", documents}, {"drafts", drafts}});
 }
 void FileApplication::applyRestoredState(SingleFileWindow *pane,const QJsonObject &entry){
-    const int mode=entry["mode"].toInt();pane->setViewMode(mode==2&&pane->embedded()?SingleFileWindow::ViewMode::Split:mode==1?SingleFileWindow::ViewMode::Source:SingleFileWindow::ViewMode::Reading);pane->setContentZoom(qBound(50,entry["zoom"].toInt(100),200));
+    const auto mode = entry["mode"].toInt();
+    using ViewMode = SingleFileWindow::ViewMode;
+    pane->setViewMode(mode == int(ViewMode::Split) ? ViewMode::Split : mode == int(ViewMode::Source) ? ViewMode::Source : ViewMode::Reading);
+    pane->setContentZoom(qBound(50, entry["zoom"].toInt(100), 200));
     if(auto *editor=pane->editor()){const auto snap=pane->document()->session()->snapshot();const auto clamp=[&](int at){at=qBound(0,at,int(snap.utf8.size()));while(at>0&&at<snap.utf8.size()&&(quint8(snap.utf8[at])&0xc0)==0x80)--at;return at;};editor->send(SCI_SETSEL,uptr_t(clamp(entry["anchor"].toInt())),sptr_t(clamp(entry["cursor"].toInt())));editor->send(SCI_SETFIRSTVISIBLELINE,uptr_t(qMax(0,entry["line"].toInt())));}
     if(pane->preview())pane->preview()->restoreReadingPosition(QPointF(0,qMax(0.0,entry["readerY"].toDouble())));
     if(entry.contains("content"))pane->reportHostMessage(QStringLiteral("已恢复未保存内容的副本；原文件保持不变，请另存为。原位置：")+entry["path"].toString());

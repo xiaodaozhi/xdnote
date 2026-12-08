@@ -1050,11 +1050,17 @@ private slots:
         workspace->setRootPath(dir.path()); QTRY_COMPARE(workspace->tree()->state(), WorkspaceTree::State::Ready); QVERIFY(!QFileInfo::exists(dir.filePath("assets")));
         QCOMPARE(disk(dir.filePath("ignore.txt")), QByteArray("unrelated"));
     }
-    void keyboardModesSkipHiddenControlsAndFollowWorkspaceOrder() {
+    void keyboardModesKeepTheSameOrderAfterTransfer() {
         QTemporaryDir dir; const auto path = dir.filePath("keyboard.md"); QVERIFY(fileFixtures::write(path, "keyboard")); FileApplication desktop; desktop.open(path); auto *pane = waitStandalone(path); QVERIFY(pane);
-        auto *read = pane->findChild<SharedButton *>("readMode"), *edit = pane->findChild<SharedButton *>("editMode"), *split = pane->findChild<SharedButton *>("splitMode"); QVERIFY(!split->isVisible());
-        QTest::keyClick(read, Qt::Key_Right); QCOMPARE(pane->viewMode(), SingleFileWindow::ViewMode::Source); QTest::keyClick(edit, Qt::Key_Right); QCOMPARE(pane->viewMode(), SingleFileWindow::ViewMode::Reading);
-        auto *workspace = desktop.workspaceWindow(dir.path()); QVERIFY(desktop.transferToWorkspace(pane, workspace)); QTest::keyClick(edit, Qt::Key_Right); QCOMPARE(pane->viewMode(), SingleFileWindow::ViewMode::Split); QTest::keyClick(split, Qt::Key_Right); QCOMPARE(pane->viewMode(), SingleFileWindow::ViewMode::Reading);
+        auto *read = pane->findChild<SharedButton *>("readMode"), *edit = pane->findChild<SharedButton *>("editMode"), *split = pane->findChild<SharedButton *>("splitMode"); QVERIFY(split->isVisible());
+        QTest::keyClick(read, Qt::Key_Right); QCOMPARE(pane->viewMode(), SingleFileWindow::ViewMode::Source);
+        QTest::keyClick(edit, Qt::Key_Right); QCOMPARE(pane->viewMode(), SingleFileWindow::ViewMode::Split);
+        auto *editor = pane->editor();
+        auto *workspace = desktop.workspaceWindow(dir.path()); QVERIFY(desktop.transferToWorkspace(pane, workspace));
+        QCOMPARE(workspace->activePane(), pane);
+        QCOMPARE(pane->editor(), editor);
+        QCOMPARE(pane->viewMode(), SingleFileWindow::ViewMode::Split);
+        QTest::keyClick(split, Qt::Key_Right); QCOMPARE(pane->viewMode(), SingleFileWindow::ViewMode::Reading);
         QCOMPARE(pane->findChild<QWidget *>("modeSwitch")->font().pixelSize(), 14);
     }
     void directVisibleWindowDestructionFlushesControllersBeforeBaseTeardown() {

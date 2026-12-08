@@ -472,12 +472,13 @@ private slots:
     }
     void sessionReopenRestoresDirtyCopyWithoutOverwritingDisk(){
         QTemporaryDir dir;const auto original=dir.filePath("original.md"),settings=dir.filePath("settings.json");QFile file(original);QVERIFY(file.open(QIODevice::WriteOnly));file.write("disk");file.close();
-        {FileApplication app(nullptr,settings);auto *workspace=app.workspaceWindow(dir.path());app.openInWorkspace(original,workspace);QTRY_VERIFY(workspace->activePane()&&workspace->activePane()->document());auto *pane=workspace->activePane();auto *session=pane->document()->session();QCOMPARE(session->replace(0,4,QStringLiteral("未保存😀"),session->revision()),EditResult::Applied);pane->setViewMode(SingleFileWindow::ViewMode::Source);pane->setContentZoom(150);}
+        {FileApplication app(nullptr,settings);auto *workspace=app.workspaceWindow(dir.path());app.openInWorkspace(original,workspace);QTRY_VERIFY(workspace->activePane()&&workspace->activePane()->document());auto *pane=workspace->activePane();auto *session=pane->document()->session();QCOMPARE(session->replace(0,4,QStringLiteral("未保存😀"),session->revision()),EditResult::Applied);pane->setViewMode(SingleFileWindow::ViewMode::Split);pane->setContentZoom(150);}
         RecoveryStore evidence(settings+".recovery");QCOMPARE(evidence.state()["drafts"].toArray().size(),1);
         {
             FileApplication app(nullptr,settings);auto *welcome=app.workspaceWindow();auto *restore=welcome->findChild<QPushButton*>("restoreLastSession");QVERIFY(restore);restore->click();
             const auto findDraft=[]()->SingleFileWindow*{for(auto *w:QApplication::topLevelWidgets())if(auto *pane=qobject_cast<SingleFileWindow*>(w))if(pane->document()&&pane->document()->untitled())return pane;return nullptr;};
             QTRY_VERIFY(findDraft());auto *recovered=findDraft();QVERIFY(recovered->isWindow());QVERIFY(!recovered->embedded());
+            QCOMPARE(recovered->viewMode(), SingleFileWindow::ViewMode::Split);
             for(auto *w:QApplication::topLevelWidgets())if(auto *workspace=qobject_cast<WorkspaceWindow*>(w))QVERIFY(workspace->panes().isEmpty());
             QCOMPARE(recovered->document()->session()->snapshot().utf8,QStringLiteral("未保存😀").toUtf8());QCOMPARE(recovered->contentZoom(),150);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),QByteArray("disk"));file.close();
         }
@@ -556,7 +557,7 @@ QTemporaryDir dir;QFile f(dir.filePath("a.md"));QVERIFY(f.open(QIODevice::WriteO
         QVERIFY(action && menu->actions().contains(action));
         pane->setViewMode(SingleFileWindow::ViewMode::Reading);
         QVERIFY(!action->isEnabled());
-        pane->setViewMode(workspaceMode ? SingleFileWindow::ViewMode::Split : SingleFileWindow::ViewMode::Source);
+        pane->setViewMode(SingleFileWindow::ViewMode::Split);
         QVERIFY(action->isEnabled());
         auto *session = pane->document()->session();
         auto *editor = pane->editor();

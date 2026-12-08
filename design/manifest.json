@@ -1618,8 +1618,8 @@
     },
     {
       "path": "docs/visual/window-registry.json",
-      "bytes": 11459,
-      "sha256": "2aa68d6429ab9c861212c714baee3409b65485f2700be2cf6f01eb3a195e646a"
+      "bytes": 11504,
+      "sha256": "38cc290c460f758e47c1add4966307868929777544f13016a503d3e509ce99a8"
     },
     {
       "path": "docs/visual/surface-registry-v2.json",

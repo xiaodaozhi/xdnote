@@ -349,6 +349,18 @@ private slots:
         QTemporaryDir dir; const auto a = dir.filePath("a.md"), b = dir.filePath("b.md"); QVERIFY(fileFixtures::write(a, "a")); QVERIFY(fileFixtures::write(b, "b")); FileApplication app(nullptr, dir.filePath("settings.json")); auto *settings = app.settingsWindow(); auto *prefs = settings->windowAppearance()->preferences();
         QVERIFY(prefs->setValues("desktop", {{"externalOpenTarget", "workspace-tab"}})); auto *workspace = app.workspaceWindow(dir.path()); app.openExternal(a); QTRY_COMPARE(workspace->panes().size(), 1); auto *existing = workspace->panes().first(); QVERIFY(existing->document()); QCOMPARE(existing->viewMode(), SingleFileWindow::ViewMode::Reading);
         QVERIFY(prefs->setValues("desktop", {{"externalOpenTarget", "standalone"}, {"standaloneDefaultMode", "source"}})); app.openExternal(b); QTRY_VERIFY(standalone(b)); QCOMPARE(standalone(b)->viewMode(), SingleFileWindow::ViewMode::Source); QCOMPARE(existing->viewMode(), SingleFileWindow::ViewMode::Reading); QCOMPARE(workspace->panes().size(), 1); app.openExternal(a); QTRY_VERIFY(standalone(a)); QCOMPARE(workspace->panes().size(), 1); QCOMPARE(standalone(a)->viewMode(), SingleFileWindow::ViewMode::Source); QVERIFY(standalone(a)->document()->session() != existing->document()->session());
+        auto *splitDefault = settings->findChild<SharedButton *>("settings-default-split");
+        QVERIFY(splitDefault);
+        splitDefault->click();
+        QCOMPARE(prefs->value("desktop", "standaloneDefaultMode").toString(), QString("split"));
+        Preferences reopened(nullptr, dir.filePath("settings.json"));
+        QCOMPARE(reopened.value("desktop", "standaloneDefaultMode").toString(), QString("split"));
+        const auto c = dir.filePath("c.md");
+        QVERIFY(fileFixtures::write(c, "c"));
+        app.openExternal(c);
+        QTRY_VERIFY(standalone(c));
+        QCOMPARE(standalone(c)->viewMode(), SingleFileWindow::ViewMode::Split);
+        QCOMPARE(standalone(b)->viewMode(), SingleFileWindow::ViewMode::Source);
     }
     void autoSaveDebouncesAndPausesOnConflict() {
         QTemporaryDir dir; const auto path = dir.filePath("doc.md"); QVERIFY(fileFixtures::write(path, "initial")); Preferences prefs; FileManager manager(nullptr, {}, false); AutoSaveController autoSave(&manager, &prefs, this); QSignalSpy opened(&manager, &FileManager::opened); manager.open(path); QTRY_COMPARE(opened.size(), 1); auto *document = qvariant_cast<FileDocument *>(opened.first()[1]); QVERIFY(document); auto *session = document->session(); QCOMPARE(session->replace(0, 0, "draft ", session->revision()), EditResult::Applied); QTest::qWait(600); QCOMPARE(bytes(path), QByteArray("initial"));
