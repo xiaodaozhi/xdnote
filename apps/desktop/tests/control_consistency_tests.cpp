@@ -396,17 +396,27 @@ private slots:
         evidence(tabs, theme + "-square-active-tab");
 
         const auto slotColor = appearance->accentColor("soft");
+        const auto borderColor = appearance->color("border");
         for (const int direction : {-1, 1}) {
             QTest::mousePress(tabs, Qt::LeftButton, Qt::NoModifier, tab.center());
             dragMove(tabs, tab.center() + QPoint(direction * (tab.width() / 3), 0));
             QVERIFY(ghost->isVisible());
             const auto follower = ghost->grab().toImage();
+            for (const qreal x : {4.5, ghost->width() - 4.5}) {
+                for (const qreal y : {4.5, ghost->height() - 4.5})
+                    QCOMPARE(pixelAt(follower, x, y), borderColor);
+            }
             for (const qreal x : {6.5, ghost->width() - 6.5}) {
                 for (const qreal y : {5.5, ghost->height() - 5.5})
                     QCOMPARE(pixelAt(follower, x, y), appearance->color("surface"));
             }
 
             const auto dragged = tabs->grab().toImage();
+            const qreal overlapX = tab.center().x() + .5;
+            const qreal outsideSide = direction > 0 ? ghost->x() + 2.5 : ghost->geometry().right() - 1.5;
+            QCOMPARE(pixelAt(dragged, overlapX, 2.5), slotColor);
+            QCOMPARE(pixelAt(dragged, overlapX, tabs->height() - 2.5), slotColor);
+            QCOMPARE(pixelAt(dragged, outsideSide, tab.center().y() + .5), slotColor);
             const qreal exposedCorner = direction > 0 ? tab.left() + 3.5 : tab.right() - 2.5;
             QCOMPARE(pixelAt(dragged, exposedCorner, 1.5), slotColor);
             QCOMPARE(pixelAt(dragged, exposedCorner, tabs->height() - 1.5), slotColor);
@@ -418,7 +428,7 @@ private slots:
             for (int x = qCeil(xStart * scale); x < qFloor((xStart + 22) * scale); ++x) {
                 for (int y = 0; y < baseline; ++y)
                     QCOMPARE(dragged.pixelColor(x, y), slotColor);
-                QCOMPARE(dragged.pixelColor(x, dragged.height() - 1), appearance->color("border"));
+                QCOMPARE(dragged.pixelColor(x, dragged.height() - 1), borderColor);
             }
             const int side = direction > 0 ? qCeil((tab.left() + 2) * scale) : qFloor((tab.right() - 1) * scale) - 1;
             for (int y = 0; y < baseline; ++y)
