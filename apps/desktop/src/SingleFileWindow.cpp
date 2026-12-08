@@ -188,6 +188,31 @@ private:
     bool m_formatRuleVisible = false;
 };
 
+class SourceFormatBar final : public QWidget {
+public:
+    using QWidget::QWidget;
+    void setCaption(QWidget *caption, QWidget *divider) {
+        m_caption = caption;
+        m_divider = divider;
+        m_fullWidth = layout()->sizeHint().width();
+        updateCaption();
+    }
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        if (m_caption) updateCaption();
+    }
+private:
+    void updateCaption() {
+        const bool showCaption = width() >= m_fullWidth;
+        m_caption->setVisible(showCaption);
+        m_divider->setVisible(showCaption);
+    }
+    QWidget *m_caption = nullptr;
+    QWidget *m_divider = nullptr;
+    int m_fullWidth = 0;
+};
+
 SingleFileWindow::SingleFileWindow(FileManager *manager, Appearance *appearance, WindowGeometryStore *geometryStore)
     : ApplicationWindow(appearance), m_manager(manager), m_appearance(windowAppearance()) {
     setObjectName("standaloneWindow"); setAttribute(Qt::WA_DeleteOnClose); setAcceptDrops(true);
@@ -214,16 +239,23 @@ SingleFileWindow::SingleFileWindow(FileManager *manager, Appearance *appearance,
     connect(reveal, &QAction::triggered, this, [this] { if (m_document) emit revealRequested(QFileInfo(m_document->path()).path()); });
     m_path = new ElidedLabel(location); auto pathFont = ui; pathFont.setPixelSize(visualTokens().value("typography").toObject().value("secondary").toObject().value("size").toInt()); m_path->setFont(pathFont); m_path->setObjectName("documentPath"); m_path->setProperty("secondary", true); pathRow->addWidget(m_path, 1); bar->addWidget(location, 0, 0);
     m_breadcrumb = new DocumentBreadcrumb(m_appearance, location); m_breadcrumb->setFont(pathFont); m_breadcrumb->hide(); pathRow->addWidget(m_breadcrumb, 1); location->setMinimumWidth(0);
-    auto *modeBox = new SharedSegment(m_appearance, toolbar); modeBox->setObjectName("modeSwitch"); auto *modeLayout = m_modeLayout = static_cast<QHBoxLayout *>(modeBox->layout());
-    m_read = new SharedButton(QStringLiteral("阅读"), "readMode", m_appearance, modeBox); m_edit = new SharedButton(QStringLiteral("编辑"), "editMode", m_appearance, modeBox);
-    m_split = new SharedButton(QStringLiteral("双栏"), "splitMode", m_appearance, modeBox); m_split->setCheckable(true); m_split->setFixedWidth(token("controls", "modeSegmentWidth")); m_split->hide();
-    m_read->setCheckable(true); m_edit->setCheckable(true); auto *modes = new QButtonGroup(this); modes->setExclusive(true); modes->addButton(m_read, 0); modes->addButton(m_edit, 1); modes->addButton(m_split, 2);
-    m_read->setFixedWidth(token("controls", "modeSegmentWidth")); m_edit->setFixedWidth(token("controls", "modeSegmentWidth"));
-    modeBox->addButton(static_cast<SharedButton *>(m_read)); modeBox->addButton(static_cast<SharedButton *>(m_edit)); m_split->setProperty("segmentPart",true);m_split->setFixedHeight(token("controls","height")-4);bar->addWidget(modeBox, 0, 1);
+    auto *modeBox = new SharedSegment(m_appearance, toolbar); modeBox->setObjectName("modeSwitch");
+    auto *modes = new QButtonGroup(modeBox);
+    const auto addMode = [&](const QString &text, const QString &name, ViewMode mode) {
+        auto *button = new SharedButton(text, name, m_appearance, modeBox);
+        button->setCheckable(true);
+        modes->addButton(button, int(mode));
+        modeBox->addButton(button);
+        return button;
+    };
+    m_edit = addMode(QStringLiteral("编辑"), "editMode", ViewMode::Source);
+    m_split = addMode(QStringLiteral("双栏"), "splitMode", ViewMode::Split);
+    m_read = addMode(QStringLiteral("阅读"), "readMode", ViewMode::Reading);
+    bar->addWidget(modeBox, 0, 1);
     auto *actions = new QWidget(toolbar); auto *right = new QHBoxLayout(actions); right->setContentsMargins(0, 0, 0, 0); right->setSpacing(8); right->addStretch();
-    m_save = new SharedButton(QStringLiteral("保存"), "saveButton", m_appearance, actions); m_save->setProperty("primary", true); right->addWidget(m_save);
+    m_save = new SharedButton(QStringLiteral("保存"), "saveButton", m_appearance, actions); m_save->setProperty("primary", true); m_save->setMinimumWidth(m_save->sizeHint().width()); right->addWidget(m_save);
     auto*focus=new SharedButton({},"focusMode",m_appearance,actions);focus->setSymbol("focus");focus->setFixedWidth(32);focus->setToolTip(QStringLiteral("专注模式（F11）"));focus->setAccessibleName(QStringLiteral("切换专注模式"));right->addWidget(focus);
-    m_exportButton=new SharedButton(QStringLiteral("导出"),"exportDocument",m_appearance,actions);m_exportButton->setOutlined(true);auto*exportMenu=new SharedMenu(m_appearance,m_exportButton);exportMenu->setObjectName("exportMenu");exportMenu->addAction(QStringLiteral("导出 HTML…"),this,[this]{chooseExport(false);});exportMenu->addAction(QStringLiteral("导出 PDF…"),this,[this]{chooseExport(true);});m_exportButton->setMenu(exportMenu);right->addWidget(m_exportButton);
+    m_exportButton=new SharedButton(QStringLiteral("导出"),"exportDocument",m_appearance,actions);m_exportButton->setOutlined(true);auto*exportMenu=new SharedMenu(m_appearance,m_exportButton);exportMenu->setObjectName("exportMenu");exportMenu->addAction(QStringLiteral("导出 HTML…"),this,[this]{chooseExport(false);});exportMenu->addAction(QStringLiteral("导出 PDF…"),this,[this]{chooseExport(true);});m_exportButton->setMenu(exportMenu);m_exportButton->setMinimumWidth(m_exportButton->sizeHint().width());right->addWidget(m_exportButton);
     auto *more = new SharedButton({}, "moreActions", m_appearance, actions); more->setSymbol("more"); more->setAccessibleName(QStringLiteral("文档操作")); more->setToolTip(QStringLiteral("文档操作")); more->setFixedWidth(token("controls", "iconButtonHit")); right->addWidget(more); bar->addWidget(actions, 0, 2);
     m_menu = new SharedMenu(m_appearance, more); m_menu->setObjectName("documentMenu"); m_menu->setTitle(QStringLiteral("文档操作"));
     auto action = [this](const QString &text, const QString &name, QKeySequence shortcut, auto callback) {
@@ -266,7 +298,7 @@ SingleFileWindow::SingleFileWindow(FileManager *manager, Appearance *appearance,
     m_focusAction=action(QStringLiteral("专注模式"),"focusAction",QKeySequence(Qt::Key_F11),[this]{setFocusMode(!m_focusMode);});m_focusAction->setCheckable(true);connect(focus,&QPushButton::clicked,m_focusAction,&QAction::trigger);
     m_menu->addSeparator(); action(QStringLiteral("关闭文档"), "closeAction", QKeySequence::Close, [this] { close(); });
     action(QStringLiteral("退出 xdnote"), "quitAction", QKeySequence::Quit, [this] { emit quitRequested(); }); more->setMenu(m_menu);
-    connect(modes, &QButtonGroup::idClicked, this, [this](int mode) { setViewMode(mode == 2 ? ViewMode::Split : mode == 1 ? ViewMode::Source : ViewMode::Reading); }); connect(m_save, &QPushButton::clicked, m_saveAction, &QAction::trigger); layout->addWidget(toolbar);
+    connect(modes, &QButtonGroup::idClicked, this, [this](int mode) { setViewMode(ViewMode(mode)); }); connect(m_save, &QPushButton::clicked, m_saveAction, &QAction::trigger); layout->addWidget(toolbar);
     m_focusBar=new QWidget(this);m_focusBar->setObjectName("focusControls");m_focusBar->setFixedHeight(40);auto*focusRow=new QHBoxLayout(m_focusBar);focusRow->setContentsMargins(16,4,16,4);focusRow->addStretch();auto*exitFocus=new SharedButton(QStringLiteral("退出专注"),"exitFocus",m_appearance,m_focusBar);exitFocus->setSymbol("focus-exit");exitFocus->setOutlined(true);focusRow->addWidget(exitFocus);connect(exitFocus,&QPushButton::clicked,this,[this]{setFocusMode(false);});m_focusBar->hide();layout->addWidget(m_focusBar);
     m_banner = new QWidget(this); m_banner->setObjectName("documentBanner"); auto *banner = new QHBoxLayout(m_banner); banner->setContentsMargins(16, 8, 16, 8); banner->setSpacing(8);
     m_noticeSymbol = new QLabel(m_banner); m_noticeSymbol->setFixedSize(20, 20); banner->addWidget(m_noticeSymbol);
@@ -367,12 +399,15 @@ void SingleFileWindow::setDocument(FileDocument *document) {
     auto *retryPreview = new SharedButton(QStringLiteral("重新生成预览"), "retryPreview", m_appearance, m_previewFailure); retryPreview->setSymbol("refresh"); retryPreview->setProperty("primary", true); failure->addWidget(retryPreview, 0, Qt::AlignHCenter); connect(retryPreview, &QPushButton::clicked, m_preview, &MarkdownPreview::refresh);
     auto *viewSource = new SharedButton(QStringLiteral("查看源文"), "viewSource", m_appearance, m_previewFailure); viewSource->setSymbol("code"); viewSource->setOutlined(true); failure->addWidget(viewSource, 0, Qt::AlignHCenter); connect(viewSource, &QPushButton::clicked, this, [this] { setViewMode(ViewMode::Source); }); failure->addStretch(); m_previewStack->addWidget(m_previewFailure);
     m_editorPage = new QWidget(m_splitter); auto *layout = new QVBoxLayout(m_editorPage); layout->setContentsMargins(0, 0, 0, 0); layout->setSpacing(0);
-    auto *format = new QWidget(m_editorPage); format->setObjectName("formatToolbar"); format->setFixedHeight(visualTokens().value("windows").toObject().value("main").toObject().value("sourceToolbarHeight").toInt());
+    auto *format = new SourceFormatBar(m_editorPage); format->setObjectName("formatToolbar"); format->setFixedHeight(visualTokens().value("windows").toObject().value("main").toObject().value("sourceToolbarHeight").toInt());
     auto *tools = new QHBoxLayout(format); tools->setContentsMargins(16, 0, 16, 0); tools->setSpacing(4);
     auto *labelSection = new QWidget(format); auto *labelLayout = new QHBoxLayout(labelSection);
     labelLayout->setContentsMargins(0, 0, token("controls", "formatLabelDividerGap") - tools->spacing(), 0); labelLayout->setSpacing(0);
-    auto *formatLabel = new QLabel("Markdown", labelSection); formatLabel->setObjectName("formatLabel"); labelLayout->addWidget(formatLabel); tools->addWidget(labelSection);
-    separator(tools, m_appearance, format)->setObjectName("formatDivider");
+    auto *formatLabel = new QLabel("Markdown", labelSection); formatLabel->setObjectName("formatLabel");
+    formatLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    labelLayout->addWidget(formatLabel); tools->addWidget(labelSection);
+    auto *formatDivider = separator(tools, m_appearance, format);
+    formatDivider->setObjectName("formatDivider");
     const QList<QPair<QString, QPair<QString, QString>>> formats{{"bold", {"**", "**"}}, {"italic", {"*", "*"}}, {"heading", {"## ", ""}}, {"link", {"[", "](url)"}}, {"checklist", {"- [ ] ", ""}}, {"code", {"`", "`"}}};
     const QStringList names{QStringLiteral("加粗"), QStringLiteral("斜体"), QStringLiteral("二级标题"), QStringLiteral("插入链接"), QStringLiteral("任务列表"), QStringLiteral("行内代码")};
     int index = 0;
@@ -398,6 +433,7 @@ void SingleFileWindow::setDocument(FileDocument *document) {
         } else connect(button, &QPushButton::clicked, this, [this, wrap = entry.second] { wrapSelection(wrap.first, wrap.second); }); tools->addWidget(button);
     }
     tools->addStretch(); layout->addWidget(format);
+    format->setCaption(labelSection, formatDivider);
     m_editor = new SourceEditor(document->session(), m_editorPage, m_appearance); m_editor->setObjectName("sourceEditor");m_find->setSession(document->session());
     connect(m_editor, &SourceEditor::imagePasteRequested, this, [this](const QImage &image) { importClipboardImage(image); });
     m_editor->send(SCI_SETMARGINWIDTHN, 0, m_appearance->preferences()->value("editor", "lineNumbers").toBool() ? token("controls", "lineNumberWidth") : 0); m_editor->send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
@@ -419,7 +455,9 @@ void SingleFileWindow::setDocument(FileDocument *document) {
     connect(m_preview, &MarkdownPreview::fragmentNavigationMessage, this, [this](const QString &message) {
         m_navigationMessage = message; if (!message.isEmpty()) m_dismissedNotice.clear(); updateState();
     });
-    m_documentUiReady = true; setEditing(!m_embedded && m_appearance->preferences()->value("desktop", "standaloneDefaultMode").toString() == "source"); updateState();
+    const auto initialMode = m_embedded ? QString() : m_appearance->preferences()->value("desktop", "standaloneDefaultMode").toString();
+    m_documentUiReady = true;
+    setViewMode(initialMode == "split" ? ViewMode::Split : initialMode == "source" ? ViewMode::Source : ViewMode::Reading);
 }
 SingleFileWindow::~SingleFileWindow() {
     if(m_exportCancel)m_exportCancel->store(true);
@@ -443,7 +481,7 @@ bool SingleFileWindow::embedIn(QWidget *parent) {
     if (!parent || m_embedded || (m_document && !canTransfer())) return false;
     if (m_localResourceRoot) m_localResourceRoot->revoke();
     m_localResourceRoot.reset(); m_localResourcePath.clear();
-    // Keep the view objects themselves: Scintilla selection/undo and the web
+    // Keep the view objects themselves: Scintilla selection/undo and the native
     // reader position are not reconstructed from a second text buffer.
     if (m_geometry) { m_geometry->flush(); delete m_geometry; m_geometry = nullptr; }
     const auto selectionStart = m_editor ? m_editor->send(SCI_GETANCHOR) : 0, selectionEnd = m_editor ? m_editor->send(SCI_GETCURRENTPOS) : 0;
@@ -451,7 +489,6 @@ bool SingleFileWindow::embedIn(QWidget *parent) {
     const auto reading = m_preview ? m_preview->readingPosition() : QPointF();
     hide(); m_header->hide(); setMinimumSize(0, 0); setParent(parent, Qt::Widget); resetNativeFrame(); m_embedded = true;
     m_focusAction->setShortcut({});m_focusAction->setProperty("displayShortcut","F11");m_outlineWanted=false;if(m_outline)m_outline->hide();if(m_outlineDivider)m_outlineDivider->hide();
-    m_modeLayout->removeWidget(m_read); m_modeLayout->removeWidget(m_edit); m_modeLayout->addWidget(m_edit); m_modeLayout->addWidget(m_split); m_modeLayout->addWidget(m_read); m_split->show();
     m_pathButton->setSymbol("document"); m_pathButton->setOutlined(false); m_pathButton->setAccessibleName(QStringLiteral("切换工作区侧栏")); m_pathButton->setToolTip(QStringLiteral("显示或收起文件导航")); m_path->hide(); m_breadcrumb->show();
     if (auto *action = findChild<QAction *>("transferWorkspaceAction")) action->setVisible(false);
     if (m_editor) { m_editor->send(SCI_SETSEL, uptr_t(selectionStart), sptr_t(selectionEnd)); m_editor->send(SCI_SETFIRSTVISIBLELINE, uptr_t(firstLine)); m_editor->send(SCI_SETXOFFSET, uptr_t(xOffset)); }
@@ -530,7 +567,7 @@ void SingleFileWindow::clearHostMessage(const QString &expected){if(m_hostMessag
 void SingleFileWindow::reportHostMessage(const QString &message) { m_hostMessage = message; m_dismissedNotice.clear(); updateState(); }
 void SingleFileWindow::setEditing(bool editing) { setViewMode(editing ? ViewMode::Source : ViewMode::Reading); }
 void SingleFileWindow::setViewMode(ViewMode mode) {
-    if (!m_document || (!m_embedded && mode == ViewMode::Split)) { updateState(); return; }
+    if (!m_document) { updateState(); return; }
     const bool fromReading = m_mode == ViewMode::Reading;
     m_mode = mode; m_editing = mode != ViewMode::Reading;
     if (m_scrollSync) m_scrollSync->setEnabled(mode == ViewMode::Split, fromReading);

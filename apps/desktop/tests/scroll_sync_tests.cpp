@@ -75,8 +75,18 @@ struct Fixture {
     FileApplication app{nullptr, configuration.filePath("settings.json")};
     WorkspaceWindow *workspace = nullptr;
     bool written = false;
-    Fixture() { written = fileFixtures::write(path, source); workspace = app.workspaceWindow(directory.path()); app.openInWorkspace(path, workspace); }
-    SingleFileWindow *pane() const { auto *pane = workspace->activePane(); return pane && pane->document() ? pane : nullptr; }
+    SingleFileWindow *standalone = nullptr;
+    explicit Fixture(bool standaloneMode = false) {
+        written = fileFixtures::write(path, source);
+        if (standaloneMode) {
+            standalone = app.emptyWindow();
+            app.open(path, standalone);
+        } else {
+            workspace = app.workspaceWindow(directory.path());
+            app.openInWorkspace(path, workspace);
+        }
+    }
+    SingleFileWindow *pane() const { auto *pane = workspace ? workspace->activePane() : standalone; return pane && pane->document() ? pane : nullptr; }
 };
 }
 class ScrollSyncTests final : public QObject {
@@ -101,8 +111,14 @@ private slots:
         const auto row1 = view.scrollSpanForSource(byteAt(source, QStringLiteral("第一行")), identity), row2 = view.scrollSpanForSource(byteAt(source, QStringLiteral("第二行")), identity); QVERIFY(row1 && row2); QVERIFY(row1->sourceStart < row2->sourceStart); QVERIFY(row1->top < row2->top);
         QVERIFY(!view.scrollSpanForSource(quint32(source.size() + 1), identity)); QVERIFY(!view.scrollSpanAtY(-1, identity));
     }
+    void actualSplitFollowsBlocksInBothDirectionsWithoutChangingTheBuffer_data() {
+        QTest::addColumn<bool>("standaloneMode");
+        QTest::newRow("workspace") << false;
+        QTest::newRow("standalone") << true;
+    }
     void actualSplitFollowsBlocksInBothDirectionsWithoutChangingTheBuffer() {
-        Fixture f; QVERIFY(f.written); QTRY_VERIFY(f.pane()); auto *pane = f.pane(); pane->setViewMode(SingleFileWindow::ViewMode::Split); QVERIFY(waitForMapping(pane));
+        QFETCH(bool, standaloneMode);
+        Fixture f(standaloneMode); QVERIFY(f.written); QTRY_VERIFY(f.pane()); auto *pane = f.pane(); pane->setViewMode(SingleFileWindow::ViewMode::Split); QVERIFY(waitForMapping(pane));
         auto *editor = pane->editor(); auto *view = pane->preview()->view(); auto *reader = view->verticalScrollBar(); editor->send(SCI_SETSEL, 2, 10); QVERIFY(waitForMapping(pane)); const auto anchor = editor->send(SCI_GETANCHOR), caret = editor->send(SCI_GETCURRENTPOS); auto *focus = QApplication::focusWidget(); const auto original = pane->document()->session()->snapshot();
         const int b = byteAt(f.source, QStringLiteral("## 锚点 B")); const auto targetB = view->scrollSpanForSource(b, view->displayedStamp()); QVERIFY(targetB);
         QSignalSpy moves(reader, &QScrollBar::valueChanged); sourceScroll(editor, visualLine(editor, b)); QTRY_VERIFY(std::abs(reader->value() - targetB->top) <= 2); QVERIFY(waitForMapping(pane)); const auto settled = moves.size(); QTest::qWait(150);

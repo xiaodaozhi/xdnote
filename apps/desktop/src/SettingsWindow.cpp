@@ -185,7 +185,7 @@ SettingsWindow::SettingsWindow(Appearance *appearance, WindowGeometryStore *stor
     externalTarget->setToolTip(QStringLiteral("工作区标签仅适用于已打开工作区目录内的文件；目录外文件和菜单打开使用独立窗口。"));
     row(general, QStringLiteral("双击文件时打开为"), externalTarget);
     auto *modes = new SharedSegment(appearance,general);modes->setObjectName("settingsDefaultMode");auto *modeGroup = new QButtonGroup(modes);
-    for (const auto &option : QList<QPair<QString, QString>>{{QStringLiteral("阅读"), "reading"}, {QStringLiteral("编辑"), "source"}}) {
+    for (const auto &option : QList<QPair<QString, QString>>{{QStringLiteral("编辑"), "source"}, {QStringLiteral("双栏"), "split"}, {QStringLiteral("阅读"), "reading"}}) {
         auto *button = new SharedButton(option.first, "settings-default-" + option.second, appearance, modes); button->setCheckable(true); modeGroup->addButton(button);modes->addButton(button);
         connect(button, &QPushButton::clicked, this, [this, value = option.second] { m_preferences->setValues("desktop", {{"standaloneDefaultMode", value}}); refresh(); }); m_bindings.append([this, button, value = option.second] { button->setChecked(m_preferences->value("desktop", "standaloneDefaultMode").toString() == value); });
     }

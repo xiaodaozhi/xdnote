@@ -88,8 +88,10 @@
       "implementedStates": [
         "light-reading",
         "light-editing",
+        "light-split",
         "dark-reading",
         "dark-editing",
+        "dark-split",
         "six-accents",
         "opening",
         "open-error",
