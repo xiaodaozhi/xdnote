@@ -108,6 +108,7 @@ private:
     void chooseOpen();
     void reloadDisk();
     void wrapSelection(const QString &before, const QString &after);
+    void optimizeMarkdown();
     void applyAppearance();
     void updateCaret();
     void showSaveError();
@@ -167,6 +168,7 @@ private:
     QAction *m_saveAsAction;
     QAction *m_undoAction;
     QAction *m_redoAction;
+    QAction *m_optimizeAction;
     QAction *m_reloadAction;
     QAction *m_imageImportAction;
     QAction *m_linkInsertAction;

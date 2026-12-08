@@ -5,6 +5,7 @@ use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, LinkType, Options, Pars
 use std::io::{self, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+mod format;
 pub mod headings;
 pub mod native_model;
 mod reference_targets;
@@ -724,7 +725,7 @@ impl RenderBuffer {
 unsafe fn snapshot_buffer(
     data: *const u8,
     length: usize,
-    operation: fn(&str) -> Result<Vec<u8>, RenderError>,
+    operation: impl FnOnce(&str) -> Result<Vec<u8>, RenderError>,
 ) -> RenderBuffer {
     if length > MAX_SOURCE_BYTES {
         return RenderBuffer::error(2);
@@ -953,6 +954,27 @@ pub unsafe extern "C" fn xdnote_markdown_references(
 pub unsafe extern "C" fn xdnote_markdown_headings(data: *const u8, length: usize) -> RenderBuffer {
     // SAFETY: this function forwards its documented input contract unchanged.
     unsafe { snapshot_buffer(data, length, heading_map) }
+}
+
+/// Return optimized UTF-8 and map the editor's anchor and caret into that text.
+/// # Safety
+/// A non-empty input points to `length` readable bytes for the call.
+/// `positions` points to two writable `usize` offsets, disjoint from the input.
+#[no_mangle]
+pub unsafe extern "C" fn xdnote_markdown_optimize(
+    data: *const u8,
+    length: usize,
+    positions: *mut [usize; 2],
+) -> RenderBuffer {
+    if positions.is_null() {
+        return RenderBuffer::error(1);
+    }
+    // SAFETY: the caller supplies the snapshot and two exclusive offsets.
+    unsafe {
+        snapshot_buffer(data, length, |source| {
+            format::optimize(source, &mut *positions)
+        })
+    }
 }
 
 /// Return the versioned, read-only native block/inline model. No resource is

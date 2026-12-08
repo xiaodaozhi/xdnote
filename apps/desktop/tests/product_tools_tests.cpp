@@ -21,6 +21,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
+#include <QInputMethodEvent>
 #include <QTimer>
 #include <QDialog>
 #include <QFileDialog>
@@ -520,6 +521,78 @@ QTemporaryDir dir;QFile f(dir.filePath("a.md"));QVERIFY(f.open(QIODevice::WriteO
         Appearance a;DocumentSession session("one one");DocumentSearch bar(&a,nullptr);bar.setSession(&session);bar.open(true);bar.findChild<QLineEdit*>("findQuery")->setText("one");bar.findChild<QLineEdit*>("replaceText")->setText(QStringLiteral("中文"));
         bar.findChild<QPushButton*>("replaceAll")->click();QCOMPARE(session.snapshot().utf8,QStringLiteral("中文 中文").toUtf8());QCOMPARE(session.undo(),EditResult::Applied);QCOMPARE(session.snapshot().utf8,QByteArray("one one"));
         session.setReadOnly(true);bar.findChild<QPushButton*>("replaceAll")->click();QCOMPARE(session.snapshot().utf8,QByteArray("one one"));session.setReadOnly(false);QCOMPARE(session.redo(),EditResult::Applied);QCOMPARE(session.snapshot().utf8,QStringLiteral("中文 中文").toUtf8());
+    }
+    void optimizeMarkdownUsesTheSharedMenuAndUndoHistory_data() {
+        QTest::addColumn<bool>("workspaceMode");
+        QTest::newRow("standalone") << false;
+        QTest::newRow("workspace-split") << true;
+    }
+    void optimizeMarkdownUsesTheSharedMenuAndUndoHistory() {
+        QFETCH(bool, workspaceMode);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto before = QStringLiteral("#   中文😀\r\n正文\r\n\r\n-   item\r\n").toUtf8();
+        const auto after = QStringLiteral("# 中文😀\r\n\r\n正文\r\n\r\n- item\r\n").toUtf8();
+        QFile file(dir.filePath("format.md"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(before), before.size());
+        file.close();
+
+        FileApplication app(nullptr, dir.filePath("settings.json"), FileApplication::Presentation::HiddenNative);
+        SingleFileWindow *pane = nullptr;
+        if (workspaceMode) {
+            auto *workspace = app.workspaceWindow(dir.path());
+            app.openInWorkspace(file.fileName(), workspace);
+            QTRY_VERIFY(workspace->activePane());
+            pane = workspace->activePane();
+        } else {
+            pane = app.emptyWindow();
+            app.open(file.fileName(), pane);
+        }
+        QTRY_VERIFY(pane->document());
+        const auto menu = pane->findChild<QMenu *>("documentMenu");
+        QVERIFY(menu);
+        const auto action = menu->findChild<QAction *>("optimizeMarkdownAction");
+        QVERIFY(action && menu->actions().contains(action));
+        pane->setViewMode(SingleFileWindow::ViewMode::Reading);
+        QVERIFY(!action->isEnabled());
+        pane->setViewMode(workspaceMode ? SingleFileWindow::ViewMode::Split : SingleFileWindow::ViewMode::Source);
+        QVERIFY(action->isEnabled());
+        auto *session = pane->document()->session();
+        auto *editor = pane->editor();
+        QInputMethodEvent composing(QStringLiteral("zhong"), {});
+        QApplication::sendEvent(editor, &composing);
+        QVERIFY(session->isComposing());
+        QVERIFY(!action->isEnabled());
+        QInputMethodEvent cancelled;
+        QApplication::sendEvent(editor, &cancelled);
+        QVERIFY(action->isEnabled());
+        QCOMPARE(session->beginResourceUpdate(), EditResult::Applied);
+        QVERIFY(!action->isEnabled());
+        session->endResourceUpdate();
+        QVERIFY(action->isEnabled());
+
+        const auto emoji = QStringLiteral("😀").toUtf8();
+        editor->send(SCI_SETSEL, uptr_t(before.indexOf("item")), sptr_t(before.indexOf(emoji)));
+        action->trigger();
+        QCOMPARE(session->snapshot().utf8, after);
+        QVERIFY(session->isDirty());
+        QCOMPARE(editor->send(SCI_GETANCHOR), sptr_t(after.indexOf("item")));
+        QCOMPARE(editor->send(SCI_GETCURRENTPOS), sptr_t(after.indexOf(emoji)));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), before);
+        file.close();
+
+        const auto formattedRevision = session->revision();
+        action->trigger();
+        QCOMPARE(session->revision(), formattedRevision);
+        pane->findChild<QAction *>("undoAction")->trigger();
+        QCOMPARE(session->snapshot().utf8, before);
+        QVERIFY(!session->isDirty());
+        QCOMPARE(session->undo(), EditResult::Unchanged);
+        pane->findChild<QAction *>("redoAction")->trigger();
+        QCOMPARE(session->snapshot().utf8, after);
+        QCOMPARE(session->undo(), EditResult::Applied);
     }
     void workspaceUsesDirtyBufferSkipsInvalidAndCancels(){
         QTemporaryDir dir;QVERIFY(dir.isValid());const auto write=[&](const QString&name,const QByteArray&bytes){QFile f(dir.filePath(name));QVERIFY(f.open(QIODevice::WriteOnly));QCOMPARE(f.write(bytes),bytes.size());};write("a.md","disk only");write("b.md",QStringLiteral("中文 target\nnext target").toUtf8());write("invalid.md",QByteArray(1,char(0xff)));write("other.txt","target");

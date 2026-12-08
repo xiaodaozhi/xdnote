@@ -5,6 +5,7 @@ namespace xdnote {
 QList<CommandShortcut> commandShortcuts(){return {
     {"openAction",QStringLiteral("打开文档"),QKeySequence::Open},{"saveAction",QStringLiteral("保存"),QKeySequence::Save},{"saveAsAction",QStringLiteral("另存为"),QKeySequence::SaveAs},{"closeAction",QStringLiteral("关闭文档"),QKeySequence::Close},{"quitAction",QStringLiteral("退出"),QKeySequence::Quit},
     {"undoAction",QStringLiteral("撤销"),QKeySequence::Undo},{"redoAction",QStringLiteral("重做"),QKeySequence::Redo},{"findAction",QStringLiteral("查找原文"),QKeySequence::Find},{"replaceAction",QStringLiteral("替换原文"),QKeySequence::Replace},
+    {"optimizeMarkdownAction",QStringLiteral("优化 Markdown 格式"),{}},
     {"focusAction",QStringLiteral("专注模式"),QKeySequence(Qt::Key_F11)},{"workspaceSearchAction",QStringLiteral("筛选工作区文件名"),QKeySequence(Qt::CTRL|Qt::Key_K)},{"fullSearchAction",QStringLiteral("工作区全文搜索"),QKeySequence(Qt::CTRL|Qt::SHIFT|Qt::Key_F)},{"favoriteDocument",QStringLiteral("收藏文档"),QKeySequence(Qt::CTRL|Qt::Key_D)},{"settingsAction",QStringLiteral("设置"),QKeySequence(Qt::CTRL|Qt::Key_Comma)}
 };}
 QJsonObject shortcutDefaults(){QJsonObject result;for(const auto &command:commandShortcuts())result[command.id]=command.standard.toString(QKeySequence::PortableText);return result;}
