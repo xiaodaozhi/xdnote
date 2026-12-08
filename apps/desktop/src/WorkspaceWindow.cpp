@@ -114,7 +114,12 @@ protected:
             const auto data = tabData(i).toMap(); const bool active = i == currentIndex();
             const int border = visualTokens().value("controls").toObject().value("borderWidth").toInt();
             if (raised) {
-                paintPopupShell(painter, QRectF(rect).adjusted(.5, 3.5, -.5, -3.5), m_appearance->color("surface"), m_appearance->color("border"), 0, 4);
+                const auto surface = rect.adjusted(0, 4, 0, -4);
+                painter.save();
+                painter.setRenderHint(QPainter::Antialiasing, false);
+                painter.fillRect(surface, m_appearance->color("border"));
+                painter.fillRect(surface.adjusted(border, border, -border, -border), m_appearance->color("surface"));
+                painter.restore();
             } else if (active || i == m_hover) {
                 const auto surface = rect.adjusted(0, tabToken("topInset"), 0, 0);
                 painter.fillRect(surface, m_appearance->color(active ? "background" : "codeSurface"));
