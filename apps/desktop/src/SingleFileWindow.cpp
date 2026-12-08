@@ -10,6 +10,7 @@
 #include <QUrl>
 #include "MarkdownReferences.h"
 #include "MarkdownHeadings.h"
+#include "MarkdownBridge.h"
 #include "DocumentOutline.h"
 #include "DocumentExport.h"
 #include "Appearance.h"
@@ -242,6 +243,7 @@ SingleFileWindow::SingleFileWindow(FileManager *manager, Appearance *appearance,
     m_menu->addSeparator();
     m_undoAction = action(QStringLiteral("撤销"), "undoAction", QKeySequence::Undo, [this] { if (m_document) m_document->session()->undo(); });
     m_redoAction = action(QStringLiteral("重做"), "redoAction", QKeySequence::Redo, [this] { if (m_document) m_document->session()->redo(); });
+    m_optimizeAction = action(QStringLiteral("优化 Markdown 格式"), "optimizeMarkdownAction", {}, [this] { optimizeMarkdown(); });
     m_imageImportAction = action(QStringLiteral("插入图片…"), "insertImageAction", {}, [this] { chooseImage(); });
     m_linkInsertAction = action(QStringLiteral("插入工作区文档链接…"), "insertWorkspaceLinkAction", {}, [this] { chooseWorkspaceDocumentLink(); });
     m_openLinkAction = action(QStringLiteral("打开光标处的文档链接"), "openDocumentLinkAction", QKeySequence(Qt::CTRL | Qt::Key_Return), [this] {
@@ -614,6 +616,8 @@ void SingleFileWindow::updateState() {
     m_openLinkAction->setEnabled(ready && m_editing && !busy);
     m_referencesMenu->menuAction()->setVisible(m_embedded);
     m_undoAction->setEnabled(ready && m_editing && !m_document->readOnly() && m_editor && m_editor->send(SCI_CANUNDO)); m_redoAction->setEnabled(ready && m_editing && !m_document->readOnly() && m_editor && m_editor->send(SCI_CANREDO));
+    m_optimizeAction->setEnabled(ready && m_editing && !busy && !m_document->session()->isReadOnly()
+        && !m_document->session()->isComposing());
     for (auto *button : m_formats) button->setEnabled(ready && !m_document->readOnly()); updateCaret();
     if (!ready) {
         const bool loading = !m_intent.isNull(), error = !m_openError.isEmpty();
@@ -704,6 +708,37 @@ void SingleFileWindow::wrapSelection(const QString &before, const QString &after
     const auto first = decodeUtf8Literal(snapshot.utf8.left(start)), selected = decodeUtf8Literal(snapshot.utf8.mid(start, end - start));
     if (m_document->session()->replace(int(first.size()), int(first.size() + selected.size()), before + selected + after, snapshot.revision) == EditResult::Applied) {
         m_editor->send(SCI_SETSEL, uptr_t(start + before.toUtf8().size()), sptr_t(end + before.toUtf8().size())); m_editor->setFocus(Qt::OtherFocusReason);
+    }
+}
+
+void SingleFileWindow::optimizeMarkdown() {
+    if (!m_optimizeAction->isEnabled() || !m_editor) return;
+    auto *session = m_document->session();
+    const auto snapshot = session->snapshot();
+    if (snapshot.result != EditResult::Applied) {
+        session->reportRejection(snapshot.result);
+        return;
+    }
+
+    std::size_t positions[2]{std::size_t(m_editor->send(SCI_GETANCHOR)), std::size_t(m_editor->send(SCI_GETCURRENTPOS))};
+    auto buffer = xdnote_markdown_optimize(reinterpret_cast<const unsigned char *>(snapshot.utf8.constData()),
+        std::size_t(snapshot.utf8.size()), &positions);
+    const auto status = buffer.status;
+    const QByteArray optimized(reinterpret_cast<const char *>(buffer.data), qsizetype(buffer.length));
+    xdnote_markdown_free(&buffer);
+    if (status != 0) {
+        reportHostMessage(QStringLiteral("无法在当前文档大小或语法限制内完成格式优化。"));
+        return;
+    }
+
+    const auto result = session->replace(0, int(decodeUtf8Literal(snapshot.utf8).size()),
+        decodeUtf8Literal(optimized), snapshot.revision);
+    if (result == EditResult::Applied) {
+        m_editor->send(SCI_SETSEL, uptr_t(positions[0]), sptr_t(positions[1]));
+        m_editor->setFocus(Qt::OtherFocusReason);
+        reportHostMessage(QStringLiteral("已优化 Markdown 格式，可撤销。"));
+    } else if (result == EditResult::Unchanged) {
+        reportHostMessage(QStringLiteral("没有可安全优化的 Markdown 格式。"));
     }
 }
 
