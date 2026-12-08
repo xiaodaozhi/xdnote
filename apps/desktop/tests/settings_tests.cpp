@@ -315,12 +315,22 @@ private slots:
         for (const auto &bad : {QByteArray("{broken"), QByteArray("{\"schemaVersion\":1.5}"), QByteArray("{\"schemaVersion\":2}")}) { QVERIFY(fileFixtures::write(path, bad)); Preferences invalid(nullptr, path); QVERIFY(!invalid.setValues("appearance", {{"theme", "dark"}})); QCOMPARE(bytes(path), bad); }
     }
     void actualControlsShareOneInstanceAndKeepTheBuffer() {
-        QTemporaryDir dir; const auto path = dir.filePath("doc.md"); QVERIFY(fileFixtures::write(path, "# heading\n\nretained\n"));
+        const QByteArray source = "# heading\n\n" + QStringLiteral("路径/longDocumentFileName_without_spaces-").toUtf8().repeated(20) + '\n';
+        QTemporaryDir dir; const auto path = dir.filePath("doc.md"); QVERIFY(fileFixtures::write(path, source));
         FileApplication app(nullptr, dir.filePath("settings.json")); app.open(path); QTRY_VERIFY(standalone(path)); auto *pane = standalone(path); auto *session = pane->document()->session(); pane->setEditing(true); QCOMPARE(session->replace(0, 0, "draft ", session->revision()), EditResult::Applied); const auto before = session->snapshot();
+        auto *editor = pane->editor();
+        QCOMPARE(editor->send(SCI_GETWRAPMODE), sptr_t(SC_WRAP_CHAR));
+        QTRY_VERIFY(editor->send(SCI_WRAPCOUNT, 2) > 1);
+        const auto lineCount = editor->send(SCI_GETLINECOUNT);
         pane->findChild<QAction *>("settingsAction")->trigger(); auto *settings = app.settingsWindow(); QVERIFY(settings); auto *workspace = app.workspaceWindow(dir.path()); QTest::mouseClick(workspace->findChild<SharedButton *>("workspaceSettings"), Qt::LeftButton); QCOMPARE(app.settingsWindow(), settings);
         QVERIFY(select(settings, "settings-editor-fontSize", 20)); QVERIFY(select(settings, "settings-editor-indentWidth", 4));
-        settings->selectPage(2); auto *wrap = settings->findChild<QCheckBox *>("settings-editor-wordWrap"); QVERIFY(wrap && wrap->isChecked()); QTest::mouseClick(wrap, Qt::LeftButton); QCOMPARE(pane->editor()->send(SCI_GETWRAPMODE), sptr_t(SC_WRAP_NONE)); QCOMPARE(pane->editor()->send(SCI_GETTABWIDTH), sptr_t(4));
-        QVERIFY(select(settings, "settings-reader-fontSize", 22)); QCOMPARE(session->snapshot().utf8, before.utf8); QCOMPARE(session->revision(), before.revision); QCOMPARE(bytes(path), QByteArray("# heading\n\nretained\n")); QCOMPARE(session->undo(), EditResult::Applied); QCOMPARE(session->snapshot().utf8, QByteArray("# heading\n\nretained\n"));
+        settings->selectPage(2); auto *wrap = settings->findChild<QCheckBox *>("settings-editor-wordWrap"); QVERIFY(wrap && wrap->isChecked()); QTest::mouseClick(wrap, Qt::LeftButton); QCOMPARE(editor->send(SCI_GETWRAPMODE), sptr_t(SC_WRAP_NONE)); QCOMPARE(editor->send(SCI_GETTABWIDTH), sptr_t(4));
+        QTRY_COMPARE(editor->send(SCI_WRAPCOUNT, 2), sptr_t(1));
+        QTest::mouseClick(wrap, Qt::LeftButton);
+        QCOMPARE(editor->send(SCI_GETWRAPMODE), sptr_t(SC_WRAP_CHAR));
+        QTRY_VERIFY(editor->send(SCI_WRAPCOUNT, 2) > 1);
+        QCOMPARE(editor->send(SCI_GETLINECOUNT), lineCount);
+        QVERIFY(select(settings, "settings-reader-fontSize", 22)); QCOMPARE(session->snapshot().utf8, before.utf8); QCOMPARE(session->revision(), before.revision); QCOMPARE(bytes(path), source); QCOMPARE(session->undo(), EditResult::Applied); QCOMPARE(session->snapshot().utf8, source);
         auto *done = settings->findChild<SharedButton *>("settingsDone"); QPointer<SettingsWindow> closed(settings); QTest::mouseClick(done, Qt::LeftButton); QTRY_VERIFY(closed.isNull()); auto *again = app.settingsWindow(); QCOMPARE(again->windowAppearance()->preferences()->value("editor", "fontSize").toInt(), 20);
     }
     void themeSearchAndFailureRollbackUseRealControls() {

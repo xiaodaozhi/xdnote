@@ -88,7 +88,23 @@ public:
         setObjectName("workspaceTabs"); setAccessibleName(QStringLiteral("文档标签")); setExpanding(false); setMovable(false); setUsesScrollButtons(true); setElideMode(Qt::ElideMiddle); setDrawBase(false); setFixedHeight(mainTokens().value("titlebarHeight").toInt()); setFocusPolicy(Qt::StrongFocus);
         for (auto *button : findChildren<QToolButton *>(Qt::FindDirectChildrenOnly))
             button->installEventFilter(this);
-        auto refresh = [this] { auto palette = this->palette(); palette.setColor(QPalette::ButtonText, m_appearance->color("text")); palette.setColor(QPalette::WindowText, m_appearance->color("text")); setPalette(palette); setStyleSheet(QStringLiteral("QTabBar#workspaceTabs QToolButton{background:%1;color:%2;border:0;border-bottom:1px solid %4} QTabBar#workspaceTabs QToolButton:hover{background:%3}").arg(m_appearance->color("sidebar").name(), m_appearance->color("text").name(), m_appearance->color("controlHover").name(), m_appearance->color("border").name())); update(); }; connect(appearance, &Appearance::changed, this, refresh); refresh(); connect(InputModality::forApplication(), &InputModality::changed, this, qOverload<>(&QWidget::update));
+        const auto refresh = [this] {
+            auto palette = this->palette();
+            palette.setColor(QPalette::ButtonText, m_appearance->color("text"));
+            palette.setColor(QPalette::WindowText, m_appearance->color("text"));
+            setPalette(palette);
+            // Qt takes the combined scroller width and divides it between the two buttons.
+            setStyleSheet(QStringLiteral("QTabBar#workspaceTabs QToolButton{background:%1;color:%2;border:0;border-bottom:1px solid %4}"
+                                         "QTabBar#workspaceTabs QToolButton:hover{background:%3}"
+                                         "QTabBar#workspaceTabs::scroller{width:%5px}")
+                              .arg(m_appearance->color("sidebar").name(), m_appearance->color("text").name(),
+                                   m_appearance->color("controlHover").name(), m_appearance->color("border").name())
+                              .arg(2 * tabToken("scrollButtonWidth")));
+            update();
+        };
+        connect(appearance, &Appearance::changed, this, refresh);
+        refresh();
+        connect(InputModality::forApplication(), &InputModality::changed, this, qOverload<>(&QWidget::update));
         m_ghost=new TabDragSurface(this);m_ghost->setObjectName("workspaceTabDragSurface");m_ghost->draw=[this](QPainter&p){const int i=dragIndex();if(i<0)return;paintTab(p,i,QRect(4,0,m_ghost->width()-8,height()),true);};m_animation.setInterval(16);connect(&m_animation,&QTimer::timeout,this,[this]{animate();});
     }
     std::function<void(QUuid)> closeRequested;
