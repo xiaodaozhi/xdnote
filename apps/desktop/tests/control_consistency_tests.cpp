@@ -411,15 +411,18 @@ private slots:
             QCOMPARE(pixelAt(dragged, exposedCorner, 1.5), slotColor);
             QCOMPARE(pixelAt(dragged, exposedCorner, tabs->height() - 1.5), slotColor);
 
-            // Sample a band across the exposed slot so a dash gap cannot hide a second bottom edge.
+            // The exposed slot is a uniform fill from its top edge to the strip baseline.
             const int xStart = direction > 0 ? tab.left() + 8 : tab.right() - 30;
             const auto scale = dragged.devicePixelRatio();
             const int baseline = qFloor((tabs->height() - 1) * scale);
             for (int x = qCeil(xStart * scale); x < qFloor((xStart + 22) * scale); ++x) {
-                for (int y = qCeil((tabs->height() - 4) * scale); y < baseline; ++y)
+                for (int y = 0; y < baseline; ++y)
                     QCOMPARE(dragged.pixelColor(x, y), slotColor);
                 QCOMPARE(dragged.pixelColor(x, dragged.height() - 1), appearance->color("border"));
             }
+            const int side = direction > 0 ? qCeil((tab.left() + 2) * scale) : qFloor((tab.right() - 1) * scale) - 1;
+            for (int y = 0; y < baseline; ++y)
+                QCOMPARE(dragged.pixelColor(side, y), slotColor);
             evidence(tabs, theme + (direction < 0 ? "-square-tab-drag-left" : "-square-tab-drag-right"));
             QTest::keyClick(tabs, Qt::Key_Escape);
             QTest::mouseRelease(tabs, Qt::LeftButton, Qt::NoModifier, tab.center());

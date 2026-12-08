@@ -102,7 +102,6 @@ protected:
             // The strip already supplies the bottom edge of the vacant slot.
             const auto slot = tabRect(moving).adjusted(2, tabToken("topInset"), -2, -border);
             painter.fillRect(slot, m_appearance->accentColor("soft"));
-            painter.strokePath(openTabOutline(slot, border), QPen(m_appearance->color("border"), border, Qt::DashLine, Qt::FlatCap, Qt::MiterJoin));
         }
         for (int i = 0; i < count(); ++i) {
             if ((m_dragging || m_settling) && i == moving) continue;
