@@ -1608,8 +1608,8 @@
   "authoritySnapshots": [
     {
       "path": "docs/visual/tokens.json",
-      "bytes": 10616,
-      "sha256": "1bae009f6d910cc93c22770ba5923f6405bf26a8bdf6a0ac6afcdfe277c70003"
+      "bytes": 10645,
+      "sha256": "07649b865eb2bad1baea75d66622d5e72779be203000d2562d215a1b38d94b80"
     },
     {
       "path": "docs/visual/asset-geometry.json",

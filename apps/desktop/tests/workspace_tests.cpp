@@ -1395,19 +1395,31 @@ private slots:
         }
         QVERIFY(left && right);
         QVERIFY(left->isVisible() && right->isVisible());
+        const int scrollWidth = visualTokens().value("tabs").toObject().value("scrollButtonWidth").toInt();
+        QCOMPARE(left->width(), scrollWidth);
+        QCOMPARE(right->width(), scrollWidth);
+        QVERIFY(tabs->rect().contains(left->geometry()));
+        QVERIFY(tabs->rect().contains(right->geometry()));
         const int activeIndex = tabs->currentIndex();
         tabs->setCurrentIndex(0);
         QTRY_VERIFY(!left->isEnabled() && right->isEnabled());
         capture(tabs, theme + "-tabs-overflow-start");
         const QRect firstTab = tabs->tabRect(0);
-        QTest::mouseClick(right, Qt::LeftButton);
+        const QPoint rightHit(3, right->rect().center().y());
+        QCOMPARE(tabs->childAt(right->mapTo(tabs, rightHit)), right);
+        QTest::mouseClick(right, Qt::LeftButton, Qt::NoModifier, rightHit);
         QTRY_VERIFY(tabs->tabRect(0).left() < firstTab.left() && left->isEnabled());
-        QTest::mouseClick(left, Qt::LeftButton);
+        const QPoint leftHit(left->width() - 4, left->rect().center().y());
+        QCOMPARE(tabs->childAt(left->mapTo(tabs, leftHit)), left);
+        QTest::mouseClick(left, Qt::LeftButton, Qt::NoModifier, leftHit);
         QTRY_COMPARE(tabs->tabRect(0), firstTab);
         tabs->setCurrentIndex(activeIndex);
         auto *pane = workspace->activePane(); QVERIFY(pane); QPointer<SingleFileWindow> guard = pane; QTest::keyClick(tabs, Qt::Key_Delete); QTRY_VERIFY(guard.isNull()); QCOMPARE(tabs->count(), 11);
         const auto path = dir.filePath("valid.md"); QVERIFY(fileFixtures::write(path, "valid")); desktop.openInWorkspace(path, workspace); pane = waitPane(workspace, path); QVERIFY(pane);
         workspace->windowGeometry()->rememberUserGeometry(QRect(workspace->geometry().topLeft(), QSize(960, 640))); workspace->windowGeometry()->fitToScreen(); QTRY_COMPARE(workspace->size(), QSize(960, 640)); auto *sidebar = workspace->findChild<QWidget *>("workspaceSidebar"); QTRY_VERIFY(!sidebar->isVisible());
+        QVERIFY(left->isVisible() && right->isVisible());
+        QCOMPARE(left->width(), scrollWidth);
+        QCOMPARE(right->width(), scrollWidth);
         QTest::mouseClick(pane->findChild<SharedButton *>("fileLocation"), Qt::LeftButton); QVERIFY(sidebar->isVisible()); QTest::mouseClick(pane->findChild<SharedButton *>("fileLocation"), Qt::LeftButton); QVERIFY(!sidebar->isVisible());
     }
     void windowsTabsAreClientControlsInsideSharedCaption() {
